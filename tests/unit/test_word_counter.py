@@ -45,6 +45,13 @@ class TestMarkdownWords:
         assert counter.count_plain_words("don't worry") == 2
 
 
+    def test_html_comments_not_counted(self, counter):
+        """Comments are invisible in rendered output (#review-7)."""
+        md = "<!-- three hidden comment words -->\n\nvisible words here"
+        assert counter.count_markdown_words(md) == 3
+        assert counter.count_html_words("<p>a</p><!-- b c d -->") == 1
+
+
 class TestPlainWords:
     def test_simple(self, counter):
         assert counter.count_plain_words("Hello, world!") == 2

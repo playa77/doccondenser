@@ -98,6 +98,18 @@ class TestMainWindowLayout:
 
 
 class TestMainWindowInteractions:
+    def test_config_change_callback_invoked(self, window_factory, config, tmp_path):
+        """Settings saves must notify the app-level secrets provider (#review-3)."""
+        seen = []
+        use = config
+        store = ConfigStore(tmp_path / "config.json")
+        store.save(use)
+        controller = make_controller(tmp_path / "docs")
+        window = MainWindow(store, controller, use, on_config_changed=seen.append)
+        window.show()
+        window._apply_config(with_key(use))
+        assert seen and seen[-1].providers["openrouter"].api_key == "sk-test"
+
     def test_browse_sets_and_persists_folder(
         self, window_factory, config, tmp_path, monkeypatch, docs_folder
     ):

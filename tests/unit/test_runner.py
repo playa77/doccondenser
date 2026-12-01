@@ -230,6 +230,50 @@ class TestBatchWorker:
         content = (tmp_path / "a.10x.md").read_text(encoding="utf-8")
         assert content  # exactly one summary, from a.txt
 
+    def test_cancel_between_files_reports_real_counts(self, tmp_path, config):
+        """Cancelled batch summary must show real counts, not zeros (#review-1)."""
+        ratio = CompressionRatio.X10
+        docs = [
+            make_doc(tmp_path, "a.txt", ratio),
+            make_doc(tmp_path, "b.txt", ratio),
+            make_doc(tmp_path, "c.txt", ratio),
+        ]
+        summarizer = FakeSummarizer()
+        original = summarizer.summarize
+        calls = 0
+
+        def cancel_after_first(text, source_words, ratio_, config_, cancel_event):
+            nonlocal calls
+            calls += 1
+            result = original(text, source_words, ratio_, config_, cancel_event)
+            if calls == 1:
+                cancel_event.set()
+            return result
+
+        summarizer.summarize = cancel_after_first
+        worker = make_batch_worker(
+            tmp_path, config, scanner=FakeScanner(docs), summarizer=summarizer
+        )
+        rec = RecordingBatch(worker)
+        worker.run()
+
+        summary = rec.summaries[0]
+        assert (summary.total_found, summary.succeeded, summary.skipped, summary.failed, summary.cancelled) == (3, 1, 0, 0, True)
+
+    def test_scanner_failure_emits_fatal_and_finishes(self, tmp_path, config):
+        """A scan crash must not wedge the UI: fatal_error + finished_batch (#review-2)."""
+
+        class ExplodingScanner:
+            def scan(self, folder, ratio):
+                raise RuntimeError("network share vanished")
+
+        worker = make_batch_worker(tmp_path, config, scanner=ExplodingScanner())
+        rec = RecordingBatch(worker)
+        worker.run()
+
+        assert rec.fatal and "share vanished" in rec.fatal[0]
+        assert len(rec.summaries) == 1  # UI re-enable path must run
+
     def test_precancelled_batch_processes_nothing(self, tmp_path, config):
         ratio = CompressionRatio.X10
         docs = [make_doc(tmp_path, "a.txt", ratio)]

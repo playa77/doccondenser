@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from doccondenser.config.store import ConfigStore
 from doccondenser.domain.errors import ConfigError
+from doccondenser.domain.models import AppConfig
 from doccondenser.engine.summarizer import SummarizationEngine
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
@@ -16,11 +17,22 @@ from doccondenser.ui.main_window import MainWindow
 from doccondenser.workers.runner import WorkerController
 
 
-def _secrets_provider(config):
-    def secrets() -> list[str]:
-        return [provider.api_key for provider in config.providers.values()]
+class SecretRegistry:
+    """Mutable provider-key source for the log redaction filter.
 
-    return secrets
+    The UI calls :meth:`update` whenever settings change, so keys added or
+    rotated after launch are redacted too (spec §7 guarantees redaction of
+    the *active/configured* keys, not a startup snapshot).
+    """
+
+    def __init__(self, config: AppConfig) -> None:
+        self._keys = [provider.api_key for provider in config.providers.values()]
+
+    def update(self, config: AppConfig) -> None:
+        self._keys = [provider.api_key for provider in config.providers.values()]
+
+    def __call__(self) -> list[str]:
+        return list(self._keys)
 
 
 def run_application(argv: list[str]) -> int:
@@ -43,7 +55,8 @@ def run_application(argv: list[str]) -> int:
         config = store.default_config()
         store.save(config)
 
-    logger = configure_logging(_secrets_provider(config))
+    registry = SecretRegistry(config)
+    logger = configure_logging(registry)
     logger.info("DocCondenser starting (model=%s, provider=%s)",
                 config.model_id, config.active_provider)
 
@@ -56,7 +69,7 @@ def run_application(argv: list[str]) -> int:
         writer=OutputWriter(),
         config_store=store,
     )
-    window = MainWindow(store, controller, config)
+    window = MainWindow(store, controller, config, on_config_changed=registry.update)
     window.show()
     logger.info("MainWindow shown")
     return app.exec()

@@ -15,6 +15,22 @@ def writer():
 
 
 class TestAtomicWrite:
+    def test_tmp_file_created_0600(self, writer, tmp_path, monkeypatch):
+        """Plaintext-key-adjacent tmp file must never be group/other-readable (#review-4)."""
+        import stat as stat_module
+
+        target = tmp_path / "secret.md"
+        seen = {}
+        real_replace = os.replace
+
+        def spying_replace(src, dst, **kwargs):
+            seen["mode"] = stat_module.S_IMODE(os.stat(src).st_mode)
+            return real_replace(src, dst, **kwargs)
+
+        monkeypatch.setattr(os, "replace", spying_replace)
+        writer.write_markdown(target, "words")
+        assert seen["mode"] == 0o600
+
     def test_writes_utf8_lf_content(self, writer, tmp_path):
         target = tmp_path / "book.10x.md"
         result = writer.write_markdown(target, "# Summary\n\ncafé words")

@@ -11,6 +11,7 @@ from doccondenser.domain.models import (
     CompressionRatio,
     ProviderConfig,
     ProviderId,
+    is_local_http,
 )
 
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "doccondenser"
@@ -18,8 +19,6 @@ DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 
 DEFAULT_MODEL_ID = "z-ai/glm-5.3-flash"
 _PROVIDER_IDS: tuple[ProviderId, ...] = ("openrouter", "opencode_go")
-
-_INSECURE_LOCAL_PREFIXES = ("http://localhost", "http://127.0.0.1")
 
 _FIELD_RANGES: dict[str, tuple[int, int]] = {
     "ratio_tolerance_pct": (5, 50),
@@ -39,14 +38,16 @@ def _default_provider(provider_id: ProviderId) -> ProviderConfig:
 
 
 def _is_valid_base_url(url: str) -> bool:
-    if url.startswith("https://"):
-        return True
-    return url.startswith(_INSECURE_LOCAL_PREFIXES) if hasattr(url, "startswith") else False
+    return url.startswith("https://") or is_local_http(url)
 
 
 class ConfigStore:
     def __init__(self, config_path: Path | None = None) -> None:
-        self._path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+        if config_path is not None:
+            self._path = Path(config_path)
+        else:
+            env_path = os.environ.get("DOCCONDENSER_CONFIG_PATH")
+            self._path = Path(env_path) if env_path else DEFAULT_CONFIG_PATH
         self._lock = threading.Lock()
 
     @property
@@ -97,11 +98,12 @@ class ConfigStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self._path.parent, 0o700)
         tmp_path = self._path.with_name(self._path.name + ".tmp")
-        tmp_path.write_text(json.dumps(self._to_json(config), indent=2), encoding="utf-8")
-        try:
-            os.replace(tmp_path, self._path)
-        except OSError:
-            tmp_path.replace(self._path)
+        # Create 0600 from the start: the file holds plaintext API keys, and a
+        # crash between create and chmod must never leave it group-readable.
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(self._to_json(config), indent=2))
+        os.replace(tmp_path, self._path)
         os.chmod(self._path, 0o600)
 
     def _to_json(self, config: AppConfig) -> dict:

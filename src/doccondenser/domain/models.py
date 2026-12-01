@@ -97,3 +97,14 @@ class BatchSummary:
     skipped: int
     failed: int
     cancelled: bool
+
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def is_local_http(url: str) -> bool:
+    """True for plain-http URLs that target this machine (HTTPS exempt)."""
+    if not url.lower().startswith("http://"):
+        return False
+    host = url[7:].split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0].lower()
+    return host in _LOCAL_HOSTS

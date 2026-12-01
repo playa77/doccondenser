@@ -10,9 +10,7 @@ from doccondenser.domain.errors import (
     LlmAuthError,
     LlmRateLimitError,
 )
-from doccondenser.domain.models import ProviderConfig
-
-_INSECURE_LOCAL_PREFIXES = ("http://localhost", "http://127.0.0.1")
+from doccondenser.domain.models import ProviderConfig, is_local_http
 
 
 class OpenAICompatClient:
@@ -96,9 +94,7 @@ class OpenAICompatClient:
     @staticmethod
     def _enforce_https(provider: ProviderConfig) -> None:
         base_url = provider.base_url
-        if base_url.startswith("https://"):
-            return
-        if base_url.startswith(_INSECURE_LOCAL_PREFIXES):
+        if base_url.startswith("https://") or is_local_http(base_url):
             return
         raise LlmApiError(
             f"Insecure provider URL {base_url!r}: URL must start with https:// "

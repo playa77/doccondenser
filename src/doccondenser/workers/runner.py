@@ -65,6 +65,7 @@ class BatchWorker(QThread):
         return self._cancel
 
     def run(self) -> None:
+        total_found = succeeded = failed = skipped_runtime = 0
         try:
             scan = self._scanner.scan(self._folder, self._ratio)
             total = len(scan.pending)
@@ -161,7 +162,15 @@ class BatchWorker(QThread):
                 )
             )
         except CancelledError:
-            self.finished_batch.emit(BatchSummary(0, 0, 0, 0, True))
+            # Real counts: files completed before the cancel are work done.
+            self.finished_batch.emit(
+                BatchSummary(total_found, succeeded, skipped_runtime, failed, True)
+            )
+        except Exception as exc:
+            # A scan/read crash (e.g. network share vanished) must never wedge
+            # the UI: report fatal and re-enable controls.
+            self.fatal_error.emit(f"Scan failed: {exc}")
+            self.finished_batch.emit(BatchSummary(0, 0, 0, 0, False))
 
     def _check_cancel(self) -> None:
         if self._cancel.is_set():

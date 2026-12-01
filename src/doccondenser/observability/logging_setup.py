@@ -43,20 +43,27 @@ def configure_logging(
     logger.propagate = False
 
     log_path = Path(os.environ.get("DOCCONDENSER_LOG_PATH", DefaultLogPath))
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = []
     try:
-        os.chmod(log_path.parent, 0o700)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(log_path.parent, 0o700)
+        except OSError:
+            # Best-effort only: the log holds no secrets (redaction filter),
+            # and DOCCONDENSER_LOG_PATH may point into a dir we don't own.
+            pass
+        handlers.append(
+            RotatingFileHandler(
+                log_path, maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+            )
+        )
     except OSError:
-        # Best-effort only: the log holds no secrets (redaction filter),
-        # and DOCCONDENSER_LOG_PATH may point into a dir we don't own.
+        # Optional log: a bad DOCCONDENSER_LOG_PATH must not crash startup.
         pass
+    handlers.append(logging.StreamHandler())
 
-    file_handler = RotatingFileHandler(
-        log_path, maxBytes=2_000_000, backupCount=3, encoding="utf-8"
-    )
-    stream_handler = logging.StreamHandler()
     redaction = SecretRedactionFilter(secrets_provider)
-    for handler in (file_handler, stream_handler):
+    for handler in handlers:
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
         )

@@ -173,6 +173,28 @@ class TestValidation:
         with pytest.raises(ConfigError):
             ConfigStore(path).load()
 
+    def test_localhost_lookalike_rejected(self, tmp_path):
+        path = self.write_raw(
+            tmp_path,
+            lambda raw: raw["providers"]["openrouter"].update(
+                base_url="http://localhost.evil.example.com/v1"
+            ),
+        )
+        with pytest.raises(ConfigError, match="https"):
+            ConfigStore(path).load()
+
     def test_default_config_helper(self, tmp_path):
         store = make_store(tmp_path)
         assert store.default_config() == store.load()
+
+
+class TestEnvOverride:
+    def test_doccondenser_config_path_env(self, tmp_path, monkeypatch):
+        """Spec §4.1: DOCCONDENSER_CONFIG_PATH redirects ConfigStore (#review-6)."""
+        custom = tmp_path / "custom-dir" / "custom.json"
+        monkeypatch.setenv("DOCCONDENSER_CONFIG_PATH", str(custom))
+        store = ConfigStore()
+        assert store.config_path == custom
+        config = store.load()
+        assert custom.exists()
+        assert config.model_id == "z-ai/glm-5.3-flash"

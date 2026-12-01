@@ -41,7 +41,10 @@ class OutputWriter:
     def _atomic_write(target_path: Path, content: str) -> None:
         tmp_path = target_path.with_name(f".doccondenser.{uuid.uuid4()}.tmp")
         try:
-            with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+            # 0600 from creation: summaries can be private documents on
+            # shared mounts; never expose the tmp window group/other-readable.
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -8,6 +8,8 @@ from doccondenser.observability.logging_setup import (
     configure_logging,
 )
 
+from tests.unit.test_summarizer import _BASE_CONFIG
+
 
 class Capture(logging.Handler):
     def __init__(self):
@@ -53,6 +55,42 @@ class TestSecretRedactionFilter:
         logger.addFilter(redactor_filter())
         logger.warning("summarized book.epub: 512 / 1024 words")
         assert cap.records[0] == "summarized book.epub: 512 / 1024 words"
+
+
+    def test_survives_unusable_log_path(self, tmp_path, monkeypatch):
+        """A bad DOCCONDENSER_LOG_PATH must not crash startup (#review-8)."""
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x")  # a FILE: mkdir/handler under it cannot work
+        monkeypatch.setenv("DOCCONDENSER_LOG_PATH", str(blocker / "sub" / "app.log"))
+        logger = configure_logging(secrets_provider=lambda: [])
+        logger.warning("stderr only")  # must not raise
+        assert logger.handlers  # still usable
+
+
+class TestSecretRegistry:
+    """app.py's secrets provider must track keys added after launch (#review-3)."""
+
+    def test_tracks_config_updates(self):
+        from dataclasses import replace as data_replace
+
+        from doccondenser.app import SecretRegistry
+
+        registry = SecretRegistry(_BASE_CONFIG)
+        assert registry() == ["", ""]  # no keys at startup
+
+        keyed = data_replace(
+            _BASE_CONFIG,
+            providers=dict(
+                _BASE_CONFIG.providers
+                | {
+                    "openrouter": data_replace(
+                        _BASE_CONFIG.providers["openrouter"], api_key="sk-later"
+                    )
+                }
+            ),
+        )
+        registry.update(keyed)
+        assert registry() == ["sk-later", ""]
 
 
 class TestConfigureLogging:

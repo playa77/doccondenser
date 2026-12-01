@@ -42,6 +42,7 @@ class MainWindow(QMainWindow):
         config_store: ConfigStore,
         controller: WorkerController,
         initial_config: AppConfig,
+        on_config_changed=None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("DocCondenser")
@@ -49,6 +50,7 @@ class MainWindow(QMainWindow):
         self._store = config_store
         self._controller = controller
         self._config = initial_config
+        self._on_config_changed = on_config_changed
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -167,8 +169,16 @@ class MainWindow(QMainWindow):
                 return _RATIOS[value]
         return CompressionRatio.X10
 
+    def _apply_config(self, config: AppConfig) -> None:
+        """Persist a new config and notify the app-level secrets provider."""
+        self._config = config
+        self._store.save(config)
+        if self._on_config_changed is not None:
+            self._on_config_changed(config)
+        self._refresh_banner()
+
     def _save_config(self) -> None:
-        self._store.save(self._config)
+        self._apply_config(self._config)
 
     def _refresh_banner(self) -> None:
         has_key = bool(self._config.active_provider_config().api_key.strip())
@@ -266,7 +276,5 @@ class MainWindow(QMainWindow):
         updated = dialog.get_updated_config()
         if updated is None:
             return
-        self._config = updated
-        self._save_config()
-        self._refresh_banner()
+        self._apply_config(updated)
         self._log_line("Settings saved.")

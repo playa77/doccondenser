@@ -160,6 +160,19 @@ class TestTransportSecurity:
             client.chat_completion(insecure, "m", "s", "u", 30, threading.Event())
 
 
+    def test_localhost_lookalike_rejected_before_request(self, client):
+        """http://localhost.evil.example.com must NOT pass as local (#review-5)."""
+        respx.post("http://localhost.evil.example.com/v1/chat/completions").mock(
+            return_value=ok_response()
+        )
+        evil = ProviderConfig(
+            id="openrouter", label="E",
+            base_url="http://localhost.evil.example.com/v1", api_key="k",
+        )
+        with pytest.raises(LlmApiError, match="https"):
+            client.chat_completion(evil, "m", "s", "u", 30, threading.Event())
+
+
 class TestCancellation:
     @respx.mock
     def test_precancelled_event_never_requests(self, client):
