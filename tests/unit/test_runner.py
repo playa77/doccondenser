@@ -203,6 +203,33 @@ class TestBatchWorker:
         worker.run()
         assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED, BatchItemStatus.SUCCEEDED]
 
+    def test_same_stem_second_format_skipped_mid_batch(self, tmp_path, config):
+        """DD-06: book.pdf + book.epub → first processed wins, second skipped."""
+        ratio = CompressionRatio.X10
+        txt_doc = make_doc(tmp_path, "a.txt", ratio)          # target a.10x.md
+        epub_doc = SourceDocument(
+            source_path=tmp_path / "a.epub",
+            stem="a",
+            extension=".epub",
+            target_path=tmp_path / "a.10x.md",  # same target as a.txt
+        )
+        (tmp_path / "a.epub").write_text("x", encoding="utf-8")
+        worker = make_batch_worker(
+            tmp_path, config, scanner=FakeScanner([txt_doc, epub_doc])
+        )
+        rec = RecordingBatch(worker)
+        worker.run()
+
+        statuses = [(o.source_name, o.status) for o in rec.outcomes]
+        assert statuses == [
+            ("a.txt", BatchItemStatus.SUCCEEDED),
+            ("a.epub", BatchItemStatus.SKIPPED),
+        ]
+        assert rec.summaries[0].succeeded == 1
+        assert rec.summaries[0].skipped == 1
+        content = (tmp_path / "a.10x.md").read_text(encoding="utf-8")
+        assert content  # exactly one summary, from a.txt
+
     def test_precancelled_batch_processes_nothing(self, tmp_path, config):
         ratio = CompressionRatio.X10
         docs = [make_doc(tmp_path, "a.txt", ratio)]

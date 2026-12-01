@@ -87,9 +87,25 @@ class BatchWorker(QThread):
                     )
                 )
 
-            succeeded = failed = 0
+            succeeded = failed = skipped_runtime = 0
             for index, document in enumerate(scan.pending, start=1):
                 self._check_cancel()
+                if document.target_path.exists():
+                    # Another source with the same stem was summarized earlier
+                    # in this same batch (DD-06: first format wins).
+                    skipped_runtime += 1
+                    self.item_logged.emit(
+                        BatchItemOutcome(
+                            source_name=document.source_path.name,
+                            target_name=document.target_path.name,
+                            status=BatchItemStatus.SKIPPED,
+                            message="summary already exists",
+                            actual_visible_words=None,
+                            target_visible_words=None,
+                            within_tolerance=None,
+                        )
+                    )
+                    continue
                 try:
                     outcome = self._process_document(document)
                 except LlmAuthError as exc:
@@ -139,7 +155,7 @@ class BatchWorker(QThread):
                 BatchSummary(
                     total_found=total_found,
                     succeeded=succeeded,
-                    skipped=len(scan.skipped_existing),
+                    skipped=len(scan.skipped_existing) + skipped_runtime,
                     failed=failed,
                     cancelled=False,
                 )
