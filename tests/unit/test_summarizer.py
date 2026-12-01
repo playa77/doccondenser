@@ -55,7 +55,7 @@ _BASE_CONFIG = AppConfig(
     providers={
         "openrouter": ProviderConfig(
             id="openrouter", label="OpenRouter",
-            base_url="https://openrouter.ai/api/v1", api_key="sk-k",
+            base_url="https://openrouter.ai/api/v1", api_key="",
         ),
         "opencode_go": ProviderConfig(
             id="opencode_go", label="OpenCode Go",

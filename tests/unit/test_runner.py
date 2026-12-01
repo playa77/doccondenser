@@ -37,11 +37,17 @@ def make_doc(folder: Path, name: str, ratio: CompressionRatio) -> SourceDocument
 
 
 class FakeScanner:
+    """Accepts SourceDocument instances or plain filenames; builds at scan()."""
+
     def __init__(self, pending, skipped=()):
         self.pending, self.skipped = list(pending), list(skipped)
 
     def scan(self, folder, ratio):
-        return ScanResult(folder, ratio, self.pending, self.skipped)
+        def build(item):
+            return item if isinstance(item, SourceDocument) else make_doc(folder, item, ratio)
+
+        return ScanResult(folder, ratio, [build(d) for d in self.pending],
+                          [build(d) for d in self.skipped])
 
 
 class FakeExtractor:

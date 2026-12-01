@@ -87,6 +87,10 @@ class ConfigStore:
         with self._lock:
             self._write(config)
 
+    def validate(self, config: AppConfig) -> None:
+        """Raise :class:`ConfigError` if ``config`` violates the schema."""
+        self._check(config)
+
     # -- internals ---------------------------------------------------------
 
     def _write(self, config: AppConfig) -> None:

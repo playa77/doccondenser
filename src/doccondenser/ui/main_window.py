@@ -1,0 +1,272 @@
+"""Main window (tech spec §8.12; design §9)."""
+
+from dataclasses import replace
+from pathlib import Path
+
+from PySide6.QtCore import QTime
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from doccondenser.config.store import ConfigStore
+from doccondenser.domain.models import (
+    AppConfig,
+    BatchItemStatus,
+    CompressionRatio,
+    SummaryResult,
+)
+from doccondenser.ui.settings_dialog import SettingsDialog
+from doccondenser.workers.runner import WorkerController
+
+_RATIOS: dict[str, CompressionRatio] = {
+    "5": CompressionRatio.X5,
+    "10": CompressionRatio.X10,
+    "20": CompressionRatio.X20,
+}
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        config_store: ConfigStore,
+        controller: WorkerController,
+        initial_config: AppConfig,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle("DocCondenser")
+        self.resize(860, 620)
+        self._store = config_store
+        self._controller = controller
+        self._config = initial_config
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+
+        self._banner = QLabel()
+        self._banner.setObjectName("banner")
+        self._banner.setWordWrap(True)
+        self._banner.setStyleSheet(
+            "background: #4a3a10; color: #ffd98a; padding: 8px; border-radius: 4px;"
+        )
+        self._banner.setText(
+            "No API key configured for the active provider — open Settings to add one."
+        )
+        layout.addWidget(self._banner)
+
+        folder_row = QHBoxLayout()
+        self._folder_display = QLineEdit()
+        self._folder_display.setObjectName("folder_display")
+        self._folder_display.setReadOnly(True)
+        self._folder_display.setPlaceholderText("Choose a folder to summarize…")
+        self._folder_display.setText(self._config.last_folder)
+        self._browse = QPushButton("Browse…")
+        self._browse.setObjectName("btn_browse")
+        folder_row.addWidget(self._folder_display, stretch=1)
+        folder_row.addWidget(self._browse)
+        layout.addLayout(folder_row)
+
+        ratio_row = QHBoxLayout()
+        ratio_row.addWidget(QLabel("Compression ratio:"))
+        self._ratio_buttons = {}
+        for value in ("5", "10", "20"):
+            button = QRadioButton(f"{value}x")
+            button.setObjectName(f"ratio_{value}")
+            button.toggled.connect(self._make_ratio_toggle(value))
+            self._ratio_buttons[value] = button
+            ratio_row.addWidget(button)
+        self._ratio_buttons[str(self._config.last_ratio.value)].setChecked(True)
+        ratio_row.addStretch(1)
+        layout.addLayout(ratio_row)
+
+        actions_row = QHBoxLayout()
+        self._start = QPushButton("Summarize Folder")
+        self._start.setObjectName("btn_start")
+        self._cancel = QPushButton("Cancel")
+        self._cancel.setObjectName("btn_cancel")
+        self._cancel.setEnabled(False)
+        self._settings = QPushButton("Settings")
+        self._settings.setObjectName("btn_settings")
+        actions_row.addWidget(self._start)
+        actions_row.addWidget(self._cancel)
+        actions_row.addStretch(1)
+        actions_row.addWidget(self._settings)
+        layout.addLayout(actions_row)
+
+        paste_group = QGroupBox("Summarize pasted text")
+        paste_layout = QVBoxLayout(paste_group)
+        self._paste_area = QPlainTextEdit()
+        self._paste_area.setObjectName("paste_area")
+        self._paste_area.setPlaceholderText("Paste text to condense…")
+        self._paste_button = QPushButton("Summarize Paste")
+        self._paste_button.setObjectName("btn_paste")
+        paste_layout.addWidget(self._paste_area)
+        paste_layout.addWidget(self._paste_button)
+        layout.addWidget(paste_group, stretch=1)
+
+        self._progress = QProgressBar()
+        self._progress.setObjectName("progress")
+        layout.addWidget(self._progress)
+
+        self._log = QPlainTextEdit()
+        self._log.setObjectName("log")
+        self._log.setReadOnly(True)
+        layout.addWidget(self._log, stretch=2)
+
+        self._browse.clicked.connect(self._on_browse)
+        self._start.clicked.connect(self._on_start_folder)
+        self._cancel.clicked.connect(self._controller.cancel_active)
+        self._settings.clicked.connect(self._on_open_settings)
+        self._paste_button.clicked.connect(self._on_start_paste)
+
+        self._controller.item_logged.connect(self._on_item_logged)
+        self._controller.progress.connect(self._on_progress)
+        self._controller.finished_batch.connect(self._on_batch_finished)
+        self._controller.fatal_error.connect(self._on_fatal_error)
+        self._controller.paste_succeeded.connect(self._on_paste_succeeded)
+        self._controller.paste_failed.connect(self._on_paste_failed)
+        self._controller.paste_cancelled.connect(
+            lambda: self._log_line("CANCELLED — paste summarization aborted")
+        )
+
+        self._refresh_banner()
+        self._set_running(False)
+
+    # -- helpers -------------------------------------------------------------
+
+    def _make_ratio_toggle(self, value: str):
+        def on_toggle(checked: bool) -> None:
+            if not checked:
+                return
+            self._config = replace(self._config, last_ratio=_RATIOS[value])
+            self._save_config()
+
+        return on_toggle
+
+    def _current_folder(self) -> Path | None:
+        text = self._folder_display.text().strip()
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_dir() else None
+
+    def _selected_ratio(self) -> CompressionRatio:
+        for value, button in self._ratio_buttons.items():
+            if button.isChecked():
+                return _RATIOS[value]
+        return CompressionRatio.X10
+
+    def _save_config(self) -> None:
+        self._store.save(self._config)
+
+    def _refresh_banner(self) -> None:
+        has_key = bool(self._config.active_provider_config().api_key.strip())
+        self._banner.setVisible(not has_key)
+
+    def _log_line(self, line: str) -> None:
+        self._log.appendPlainText(f"[{QTime.currentTime().toString('HH:mm:ss')}] {line}")
+
+    def _set_running(self, running: bool) -> None:
+        self._start.setEnabled(not running)
+        self._paste_button.setEnabled(not running)
+        self._browse.setEnabled(not running)
+        self._settings.setEnabled(not running)
+        for button in self._ratio_buttons.values():
+            button.setEnabled(not running)
+        self._cancel.setEnabled(running)
+
+    # -- slots ---------------------------------------------------------------
+
+    def _on_browse(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Select folder to summarize")
+        if not chosen:
+            return
+        self._folder_display.setText(chosen)
+        self._config = replace(self._config, last_folder=chosen)
+        self._save_config()
+
+    def _on_start_folder(self) -> None:
+        folder = self._current_folder()
+        if folder is None:
+            self._log_line("ERROR — select a valid folder first.")
+            return
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        self._set_running(True)
+        self._progress.setValue(0)
+        self._controller.start_batch(folder, self._selected_ratio(), self._config)
+
+    def _on_start_paste(self) -> None:
+        folder = self._current_folder()
+        if folder is None:
+            self._log_line("ERROR — select a valid folder first.")
+            return
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        text = self._paste_area.toPlainText()
+        if not text.strip():
+            self._log_line("ERROR — paste area is empty.")
+            return
+        self._set_running(True)
+        self._controller.start_paste(folder, text, self._selected_ratio(), self._config)
+
+    def _on_item_logged(self, outcome) -> None:
+        status_word = {
+            BatchItemStatus.SUCCEEDED: "OK",
+            BatchItemStatus.SKIPPED: "SKIPPED",
+            BatchItemStatus.FAILED: "ERROR",
+            BatchItemStatus.CANCELLED: "CANCELLED",
+        }[outcome.status]
+        self._log_line(f"{outcome.source_name}: {status_word} — {outcome.message}")
+
+    def _on_progress(self, done: int, total: int) -> None:
+        self._progress.setMaximum(max(1, total))
+        self._progress.setValue(done)
+
+    def _on_batch_finished(self, summary) -> None:
+        self._log_line(
+            f"Batch finished — {summary.succeeded} ok, {summary.skipped} skipped, "
+            f"{summary.failed} failed"
+            + (" (cancelled)" if summary.cancelled else "")
+        )
+        self._set_running(False)
+
+    def _on_fatal_error(self, message: str) -> None:
+        self._log_line(f"FATAL — {message}")
+        self._set_running(False)
+
+    def _on_paste_succeeded(self, path_str: str, result: SummaryResult) -> None:
+        name = Path(path_str).name
+        self._log_line(
+            f"{name}: OK — {result.actual_visible_words}w "
+            f"/ target {result.target_visible_words}w"
+        )
+        self._set_running(False)
+
+    def _on_paste_failed(self, message: str) -> None:
+        self._log_line(f"ERROR — {message}")
+        self._set_running(False)
+
+    def _on_open_settings(self) -> None:
+        dialog = SettingsDialog(self._config, self)
+        dialog.exec()
+        updated = dialog.get_updated_config()
+        if updated is None:
+            return
+        self._config = updated
+        self._save_config()
+        self._refresh_banner()
+        self._log_line("Settings saved.")
