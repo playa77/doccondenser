@@ -203,3 +203,24 @@ Failure modes the spec implies but unit tests could miss — each pinned by a na
 
 - [ ] **Step 1:** Verify each AC-01..AC-08 that is verifiable headlessly; record results in `docs/superpowers/plans/2026-12-01-acceptance-checklist.md` (AC-01 double-click GUI behavior noted as verified via offscreen launch; full desktop double-click left to Dan).
 - [ ] **Step 2:** Final commit; report to Dan with binary path, test count, and any deviations from spec.
+
+
+---
+
+## Addendum — v2 revision (2026-12-01, post-review, per Dan's rejection)
+
+1. **Multi-select ratios (was Task 10's radio group):** `5x`/`10x`/`20x` are
+   now checkboxes; `Summarize Folder` requires ≥1 checked and runs the
+   sequential pipeline once per selected ratio in order (scan → skip
+   existing per FR-05 → extract → summarize → write per ratio). Progress
+   spans the combined pending count; `BatchSummary` aggregates all ratios.
+   `BatchItemOutcome` gained `ratio: int | None`.
+2. **Paste flow with multiple ratios:** one `YYYY-MM-DD-NNN.md` file per
+   selected ratio (filenames carry no ratio, so the daily counter sequences
+   the per-ratio files); a failed ratio logs and continues.
+3. **Persistence across restarts:** config schema v2 — `last_ratio:int` →
+   `last_ratios:list[int]`; v1 configs migrate on read and upgrade to v2 on
+   the next save (Dan's existing config survives). Source folder was already
+   persisted; ratio checkboxes, folder display, provider settings and API
+   keys all restore on startup. Pinned by
+   `test_folder_and_ratios_restored_after_restart`.

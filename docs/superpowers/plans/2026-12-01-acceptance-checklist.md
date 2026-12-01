@@ -1,7 +1,13 @@
 # DocCondenser — Acceptance Checklist (AC-01 … AC-08)
 
-Verified 2026-12-01 against tech spec §14. Test evidence: 163 passing tests
-(`.venv/bin/python -m pytest -q → 163 passed`) plus live launch checks.
+Verified 2026-12-01 against tech spec §14. Test evidence: 180 passing tests
+(`.venv/bin/python -m pytest -q → 180 passed`) plus live launch checks.
+
+**v2 revision (Dan, 2026-12-01):** ratio selector is now multi-select
+checkboxes — a batch run summarizes pending sources at *every* selected
+ratio; config schema v2 (`last_ratios` list, v1 configs migrate on read);
+all user-entered state (source folder, checked ratios, provider settings,
+API keys) persists on change and is restored on startup.
 
 ## AC-01 — Executable ✅ (with one manual remainder)
 
@@ -21,12 +27,14 @@ Verified 2026-12-01 against tech spec §14. Test evidence: 163 passing tests
 `.json` + `subdir/nested.txt`: all 9 supported formats summarized, structured
 data and nested files ignored (FR-02/03).
 
-## AC-03 — Idempotency & Self-Exclusion ✅
+## AC-03 — Idempotency & Self-Exclusion ✅ (updated for multi-ratio)
 
-`test_batch_idempotent_second_run_skips_everything` — second run: 2 SKIPPED,
+`test_batch_idempotent_second_run_skips_everything` — second run: all SKIPPED,
 0 processed, first-run outputs untouched. Scanner unit tests pin FR-06
 self-exclusion (`*.5x.md|*.10x.md|*.20x.md` case-insensitive,
-`YYYY-MM-DD-NNN.md`).
+`YYYY-MM-DD-NNN.md`). **v2:** per-ratio idempotency is pinned end-to-end by
+`test_multi_ratio_batch_writes_every_selected_ratio` (run 1: 27 succeeded;
+run 2 at the same three ratios: 27 skipped).
 
 ## AC-04 — Visible-Word Ratio ✅
 
