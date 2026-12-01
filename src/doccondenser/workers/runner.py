@@ -310,7 +310,8 @@ class WorkerController(QObject):
         self._worker: QThread | None = None
 
     def is_running(self) -> bool:
-        return self._worker is not None and self._worker.isRunning()
+        worker = self._worker
+        return worker is not None and isinstance(worker, (BatchWorker, PasteWorker)) and worker.isRunning()
 
     def start_batch(
         self, folder: Path, ratio: CompressionRatio, config: AppConfig
@@ -349,10 +350,11 @@ class WorkerController(QObject):
         return worker
 
     def cancel_active(self) -> None:
-        if self._worker is not None:
-            self._worker.request_cancel()
+        worker = self._worker
+        if isinstance(worker, (BatchWorker, PasteWorker)):
+            worker.request_cancel()
 
-    def _track(self, worker: QThread) -> None:
+    def _track(self, worker: BatchWorker | PasteWorker) -> None:
         self._worker = worker
         if isinstance(worker, BatchWorker):
             worker.progress.connect(self.progress)

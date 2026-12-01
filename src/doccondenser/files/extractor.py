@@ -1,6 +1,5 @@
 """Pure-Python in-memory document extraction (tech spec §8.7; DD-04)."""
 
-import io
 import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
@@ -11,9 +10,9 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 try:  # striprtf >=0.0.35 nests the function in a submodule.
-    from striprtf.striprtf import rtf_to_text
+    from striprtf.striprtf import rtf_to_text  # type: ignore[attr-defined]
 except ImportError:  # pragma: no cover - older striprtf layouts
-    from striprtf import rtf_to_text
+    from striprtf import rtf_to_text  # type: ignore[attr-defined,no-redef]
 
 from doccondenser.domain.errors import (
     EmptyDocumentError,

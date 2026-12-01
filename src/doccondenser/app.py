@@ -30,14 +30,15 @@ def run_application(argv: list[str]) -> int:
     try:
         config = store.load()
     except ConfigError as exc:
-        choice = QMessageBox.critical(
-            None,
-            "DocCondenser — configuration error",
-            f"{exc}\n\nReset the configuration to defaults?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("DocCondenser — configuration error")
+        box.setText(f"{exc}\n\nReset the configuration to defaults?")
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
-        if choice != QMessageBox.StandardButton.Yes:
+        box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        if box.exec() != QMessageBox.StandardButton.Yes:
             return 1
         config = store.default_config()
         store.save(config)

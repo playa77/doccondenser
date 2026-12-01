@@ -356,7 +356,6 @@ class TestWorkerController:
 
     def test_cancel_active(self, tmp_path, config, qtbot):
         ratio = CompressionRatio.X10
-        slow_summarizer = FakeSummarizer()
 
         class SlowSummarizer(FakeSummarizer):
             def summarize(self, *args, **kwargs):

@@ -8,7 +8,6 @@ import docx as docx_module
 import httpx
 import pytest
 import respx
-from PySide6.QtCore import QObject
 
 from doccondenser.domain.models import BatchItemStatus, CompressionRatio
 from doccondenser.engine.summarizer import SummarizationEngine

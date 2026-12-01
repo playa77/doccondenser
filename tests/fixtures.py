@@ -2,7 +2,6 @@
 
 import io
 import zipfile
-from pathlib import Path
 
 from bs4 import BeautifulSoup
 

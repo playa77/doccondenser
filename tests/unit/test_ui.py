@@ -1,7 +1,6 @@
 """Tests for MainWindow, SettingsDialog (spec §8.12) — offscreen."""
 
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QObject

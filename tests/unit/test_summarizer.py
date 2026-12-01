@@ -66,7 +66,6 @@ _BASE_CONFIG = AppConfig(
 
 
 def make_config(**overrides):
-    from dataclasses import replace
 
     return replace(_BASE_CONFIG, **overrides)
 

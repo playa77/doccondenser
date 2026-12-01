@@ -1,12 +1,13 @@
 """Settings dialog (tech spec §8.12; FR-11)."""
 
+from typing import cast
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QSpinBox,
@@ -15,9 +16,9 @@ from PySide6.QtWidgets import (
 )
 
 from doccondenser.config.store import ConfigStore
-from doccondenser.domain.models import AppConfig
+from doccondenser.domain.models import AppConfig, ProviderConfig, ProviderId
 
-_PROVIDER_ORDER = ("openrouter", "opencode_go")
+_PROVIDER_ORDER: tuple[ProviderId, ...] = ("openrouter", "opencode_go")
 
 
 class SettingsDialog(QDialog):
@@ -102,17 +103,17 @@ class SettingsDialog(QDialog):
 
     def get_updated_config(self) -> AppConfig | None:
         """Collect, validate and return the new config — None if invalid."""
-        provider_id = self._provider_combo.currentData()
-        providers = {}
+        provider_id = cast(ProviderId, self._provider_combo.currentData())
+        providers: dict[ProviderId, ProviderConfig] = {}
         for pid in _PROVIDER_ORDER:
             original = self._config.providers[pid]
-            providers[pid] = type(original)(
+            providers[pid] = ProviderConfig(
                 id=pid,
                 label=original.label,
                 base_url=self._base_urls[pid].text().strip(),
                 api_key=self._api_keys[pid].text(),
             )
-        candidate = type(self._config)(
+        candidate = AppConfig(
             schema_version=self._config.schema_version,
             active_provider=provider_id,
             model_id=self._model_id.text().strip(),

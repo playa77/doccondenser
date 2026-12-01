@@ -1,7 +1,6 @@
 """OpenAI-compatible chat/completions client (tech spec §6.1, §8.9)."""
 
 import threading
-from typing import Callable
 
 import httpx
 
