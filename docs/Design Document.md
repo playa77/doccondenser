@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | 1.0.0 | 2026-12-01 | Principal Systems Architect | Initial system design document based on confirmed interview requirements. |
 | 1.1.0 | 2026-12-01 | Principal Systems Architect | Revised FR-03 and Document Extractor: removed structured data/config formats (`.csv`, `.json`, `.xml`, `.yaml`, `.yml`, `.ini`, `.cfg`, `.log`); added LibreOffice/OpenOffice (`.odt`), Rich Text (`.rtf`), and DRM-free ebook formats (`.epub`, `.fb2`). |
+| 1.1.1 | 2026-12-01 | Agent (Hermes) | Provider revision: model IDs and per-gateway requirements split per provider after live verification (OpenRouter `GET /api/v1/models`, OpenCode Go `GET /inference/go/v1/models`, https://opencode.ai/docs/console/harnesses). Corrected the OpenCode Go base URL; added required `x-opencode-session` header and self-identifying User-Agent for Go; reasoning-only (`content: null`) responses retried once. |
 
 ---
 
@@ -49,7 +50,7 @@ Every constraint recorded in this section governs all subsequent sections of thi
 * **FR-08 (Oversized Document Chunking):** Documents exceeding the model's safe context window are split into chunks and summarized in stages before producing the final ratio-checked Markdown output.
 * **FR-09 (Paste-to-Summarize):** Provide a text paste field in the main window that summarizes pasted content at the currently selected ratio into `YYYY-MM-DD-00X.md` (zero-padded daily counter starting at `001`) inside the selected folder. No duplicate detection.
 * **FR-10 (Sequential Execution & Graceful Failure):** Process folder files sequentially (one at a time). On per-file failure (unreadable file, DRM-protected ebook, empty text, API error, timeout), log the error, skip the file, and continue. Provide a Cancel action that stops processing cleanly while preserving already-written summaries.
-* **FR-11 (Provider & Model Configuration):** Settings UI allowing selection between **OpenRouter** and **OpenCode Go**, editing per-provider base URLs and API keys, and setting the active model ID (default: `z-ai/glm-5.3-flash`).
+* **FR-11 (Provider & Model Configuration):** Settings UI allowing selection between **OpenRouter** and **OpenCode Go**, editing per-provider base URLs and API keys, and setting the active provider's model ID (each provider has its own model ID; defaults verified live: OpenRouter `z-ai/glm-5.3-flash`, OpenCode Go `glm-5.3-flash`).
 
 ### 2.2 Hard Constraints
 
@@ -145,11 +146,11 @@ DocCondenser is stateless across runs except for its local configuration file an
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "active_provider": "openrouter",
   "model_id": "z-ai/glm-5.3-flash",
   "last_folder": "",
-  "last_ratio": 10,
+  "last_ratios": [10],
   "ratio_tolerance_pct": 15,
   "max_ratio_retries": 2,
   "context_window_tokens": 32000,
@@ -158,24 +159,26 @@ DocCondenser is stateless across runs except for its local configuration file an
     "openrouter": {
       "label": "OpenRouter",
       "base_url": "https://openrouter.ai/api/v1",
-      "api_key": ""
+      "api_key": "",
+      "model_id": "z-ai/glm-5.3-flash"
     },
     "opencode_go": {
       "label": "OpenCode Go",
-      "base_url": "https://api.opencode.ai/v1",
-      "api_key": ""
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "api_key": "",
+      "model_id": "glm-5.3-flash"
     }
   }
 }
 
 ```
 
-*Note: `opencode_go.base_url` is editable in Settings (`[ASSUMPTION]` — default placeholder URL provided, user-overridable if their OpenCode Go endpoint differs).*
+*Note: model IDs are **per provider** (`providers.<pid>.model_id`) — the gateways do not share a namespace. OpenRouter slugs are `vendor/model`; OpenCode Go IDs are bare. The top-level `model_id` is a mirror of the active provider's model. `opencode_go.base_url` is editable in Settings; the default is the verified Go chat-completions endpoint (https://opencode.ai/docs/console/harnesses). Configs saved by earlier versions (wrong `api.opencode.ai/v1` default, single model_id) are migrated on load.*
 
 ### 5.2 Core Domain Entities (In-Memory)
 
 * **CompressionRatio:** Enum `{5, 10, 20}`.
-* **ProviderConfig:** `id`, `label`, `base_url`, `api_key`.
+* **ProviderConfig:** `id`, `label`, `base_url`, `api_key`, `model_id`.
 * **SourceDocument:** `source_path`, `stem`, `extension`, `target_path`.
 * **ExtractionResult:** `plain_text`, `source_visible_words`.
 * **SummaryResult:** `markdown_content`, `source_visible_words`, `target_visible_words`, `actual_visible_words`, `attempts_used`, `within_tolerance`, `chunks_used`.
@@ -201,6 +204,9 @@ DocCondenser is stateless across runs except for its local configuration file an
 * **Headers:**
 * `Authorization: Bearer {provider.api_key}`
 * `Content-Type: application/json`
+* `Accept: application/json`
+* `User-Agent: doccondenser/1.0` (OpenCode Go requires a self-identifying agent User-Agent, not a generic HTTP-library default)
+* `x-opencode-session: ses_...` (**OpenCode Go only** — required; one stable ID per summarization run so Go can route consistently and reuse its prompt cache)
 
 
 * **Request Body:**
@@ -217,7 +223,7 @@ DocCondenser is stateless across runs except for its local configuration file an
 
 ```
 
-* **Response Parsing:** Extract `choices[0].message.content`. Non-2xx status codes or malformed payloads raise structured client errors.
+* **Response Parsing:** Extract `choices[0].message.content`. Non-2xx status codes or malformed payloads raise structured client errors. A 200 with null/empty `content` (reasoning models sometimes spend the response on reasoning only; observed live on OpenRouter's `z-ai/glm-5.3-flash`) is retried once before failing the call.
 
 ### 6.2 Internal Summarization & Ratio Algorithm (Pseudocode)
 
@@ -327,7 +333,7 @@ function summarize_text(text, ratio, config, cancel_check):
 2. **`[ASSUMPTION]` DRM-Free Ebooks Only:** `.epub` and `.fb2` files must be DRM-free; encrypted/DRM-protected ebooks are logged as `ERROR` and skipped.
 3. **`[ASSUMPTION]` Minimum Summary Floor:** Very short documents (e.g., 30 words at 20x → 1.5 words) use a minimum target floor of **10 visible words** so the LLM can still produce a coherent Markdown summary.
 4. **`[ASSUMPTION]` Stem Collision Behavior:** Because output naming is `<stem>.<ratio>x.md` and idempotency is filename-existence-only, if two distinct source formats share a stem (e.g., `novel.epub` and `novel.pdf`), the first file in sorted order is summarized and the second is skipped as already summarized.
-5. **`[ASSUMPTION]` OpenCode Go Base URL:** Settings will ship with a default editable base URL (`[https://api.opencode.ai/v1](https://api.opencode.ai/v1)`) that the user can update in Settings without rebuilding the app.
+5. **`[RESOLVED 2026-12-01]` OpenCode Go Base URL:** The original assumption (`https://api.opencode.ai/v1`) was wrong. The verified Go chat-completions endpoint is `https://opencode.ai/inference/go/openai/v1` (base `https://opencode.ai/inference/go` + the OpenAI Chat Completions path; see https://opencode.ai/docs/console/harnesses). Go additionally requires a stable `x-opencode-session` header and a self-identifying User-Agent on every request. The default remains editable in Settings.
 6. **`[ASSUMPTION]` Token Estimation:** Input chunking uses a conservative character-to-token heuristic (~3.5 chars/token) so no heavy tokenizer binaries need to be bundled into the PyInstaller executable.
 
 ### Constraint Verification (Cross-Check Against §2)

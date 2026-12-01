@@ -10,6 +10,7 @@
 | Version | Date | Author | Summary of Changes |
 | --- | --- | --- | --- |
 | 1.0.0 | 2026-12-01 | Principal Systems Architect | Initial technical specification derived from Doc 1 v1.1.0. |
+| 1.0.1 | 2026-12-01 | Agent (Hermes) | Provider revision after live verification: per-provider `model_id` (`ProviderConfig.model_id`), corrected OpenCode Go base URL (`https://opencode.ai/inference/go/openai/v1`), required `x-opencode-session` + self-identifying User-Agent for Go, and one bounded retry for reasoning-only (`content: null/""`) 200 responses. |
 
 ---
 
@@ -143,14 +144,14 @@ Runtime target: **Python 3.12+** on Ubuntu 24.04 / 26.04 LTS x86_64.
 | --- | --- | --- | --- |
 | `schema_version` | `int` | `1` | Must equal `1`. |
 | `active_provider` | `ProviderId` (`"openrouter" | "opencode_go"`) | `"openrouter"` | Must exist as key in `providers`. |
-| `model_id` | `str` | `"z-ai/glm-5.3-flash"` | Non-empty trimmed string. |
+| `model_id` | `str` | active provider's model | Non-empty trimmed string; **mirror** of the active provider's `providers.<pid>.model_id`. |
 | `last_folder` | `str` | `""` | Any string; ignored if path no longer exists on startup. |
 | `last_ratio` | `int` | `10` | Must be in `{5, 10, 20}`. |
 | `ratio_tolerance_pct` | `int` | `15` | Integer in `[5, 50]`. |
 | `max_ratio_retries` | `int` | `2` | Integer in `[0, 5]`. |
 | `context_window_tokens` | `int` | `32000` | Integer in `[4096, 1000000]`. |
 | `request_timeout_sec` | `int` | `120` | Integer in `[10, 600]`. |
-| `providers` | `dict[ProviderId, ProviderConfig]` | See Doc 1 v1.1.0 §5.1 | Both `"openrouter"` and `"opencode_go"` must be present. Each `base_url` must start with `https://` (or `http://localhost` / `[http://127.0.0.1](http://127.0.0.1)`). |
+| `providers` | `dict[ProviderId, ProviderConfig]` | See Doc 1 v1.1.0 §5.1 | Both `"openrouter"` and `"opencode_go"` must be present. Each `base_url` must start with `https://` (or `http://localhost` / `[http://127.0.0.1](http://127.0.0.1)`). Each `model_id` must be non-empty and fit the provider's namespace: OpenRouter IDs are `vendor/model` slugs; OpenCode Go IDs are bare (no `/`). Legacy single-`model_id` files migrate on load: the top-level value applies to the *active* provider when its namespace fits; the other provider gets its verified default (`z-ai/glm-5.3-flash` / `glm-5.3-flash`). Known-stale `opencode_go` URLs (`https://api.opencode.ai/v1`, `https://opencode.ai/zen/go/v1`) are migrated to the current endpoint on load; custom URLs are preserved. |
 
 If `config.json` is missing on startup, `ConfigStore.load()` writes defaults and returns them. If `config.json` is malformed JSON or fails validation, `ConfigStore.load()` raises `ConfigError` with a clear recovery message.
 
@@ -193,9 +194,11 @@ Case-insensitive suffix set `SUPPORTED_EXTENSIONS`:
 
 * **Method & URL:** `POST {base_url.rstrip('/')}/chat/completions`
 * **Headers:**
-* `Authorization: Bearer {api_key}`
+* `Authorization: Bearer ***
 * `Content-Type: application/json`
 * `Accept: application/json`
+* `User-Agent: doccondenser/1.0`
+* `x-opencode-session: ses_<uuid>` — **OpenCode Go only** (required by the gateway; one stable ID per summarization run). OpenRouter requests carry no session header.
 
 
 * **Request JSON:**
@@ -232,6 +235,7 @@ Case-insensitive suffix set `SUPPORTED_EXTENSIONS`:
 * `401` or `403` → raise `LlmAuthError` (no retry; halts batch).
 * `429` or `500..599` → retry up to 3 times with exponential backoff (`1s`, `2s`, `4s`, respecting `cancel_event`); if exhausted, raise `LlmRateLimitError` (for 429) or `LlmApiError` (for 5xx).
 * Other `4xx` or malformed JSON / missing `choices[0].message.content` → raise `LlmApiError` immediately.
+* `200` with `content` `null`/`""` (reasoning-only response; observed live on OpenRouter's `z-ai/glm-5.3-flash`) → retry **once** (same backoff/cancel handling); if still empty, raise `LlmApiError`.
 * Network/timeout (`httpx.TimeoutException`, `httpx.RequestError`) → retry up to 2 times (respecting `cancel_event`), then raise `LlmApiError`.
 
 
@@ -271,6 +275,7 @@ class ProviderConfig:
     label: str
     base_url: str
     api_key: str
+    model_id: str  # per provider; the gateways do not share a namespace
 
 @dataclass(frozen=True)
 class AppConfig:
@@ -481,7 +486,7 @@ class BatchSummary:
 * `class SettingsDialog(QDialog)`:
 * `__init__(self, config: AppConfig, parent: QWidget | None = None) -> None`
 * `get_updated_config() -> AppConfig`
-* Edits active provider (`OpenRouter` / `OpenCode Go`), per-provider `base_url` and masked `api_key` (with Show/Hide checkbox), `model_id`, `context_window_tokens`, `ratio_tolerance_pct`, `max_ratio_retries`, and `request_timeout_sec`.
+* Edits active provider (`OpenRouter` / `OpenCode Go`), per-provider `base_url` and masked `api_key` (with Show/Hide checkbox), the active provider's `model_id` (the field repopulates from the selected provider's own ID on provider switch), `context_window_tokens`, `ratio_tolerance_pct`, `max_ratio_retries`, and `request_timeout_sec`.
 
 
 

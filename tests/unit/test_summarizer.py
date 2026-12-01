@@ -22,12 +22,14 @@ class FakeLLM:
         self.responses = list(responses)
         self.calls: list[dict] = []
 
-    def chat_completion(self, provider, model_id, system_prompt, user_prompt, timeout_sec, cancel_event):
+    def chat_completion(self, provider, model_id, system_prompt, user_prompt,
+                        timeout_sec, cancel_event, session_id=None):
         call = {
             "system": system_prompt,
             "user": user_prompt,
             "provider": provider,
             "model_id": model_id,
+            "session_id": session_id,
         }
         self.calls.append(call)
         if cancel_event.is_set():
@@ -45,7 +47,7 @@ class FakeLLM:
 _BASE_CONFIG = AppConfig(
     schema_version=2,
     active_provider="openrouter",
-    model_id="test-model",
+    model_id="vendor/test-model",  # mirror of the active provider's model
     last_folder="",
     last_ratios=[10],
     ratio_tolerance_pct=15,
@@ -56,10 +58,12 @@ _BASE_CONFIG = AppConfig(
         "openrouter": ProviderConfig(
             id="openrouter", label="OpenRouter",
             base_url="https://openrouter.ai/api/v1", api_key="",
+            model_id="vendor/test-model",
         ),
         "opencode_go": ProviderConfig(
             id="opencode_go", label="OpenCode Go",
-            base_url="https://api.opencode.ai/v1", api_key="",
+            base_url="https://opencode.ai/inference/go/openai/v1", api_key="",
+            model_id="glm-5.3-flash",
         ),
     },
 )
@@ -119,7 +123,47 @@ class TestSinglePass:
         user_prompt = fake.calls[0]["user"]
         assert "10 visible words" in user_prompt
         assert "unique document words here" in user_prompt
-        assert fake.calls[0]["model_id"] == "test-model"
+        assert fake.calls[0]["model_id"] == "vendor/test-model"
+
+
+class TestProviderModelAndSession:
+    """Model IDs and session IDs are per-provider/per-conversation (#provider-fix)."""
+
+    def test_uses_active_providers_model(self, engine_factory):
+        engine, fake = engine_factory([md_with_words(10)])
+        engine.summarize(
+            "word " * 100, 100, CompressionRatio.X10, make_config(), threading.Event()
+        )
+        assert fake.calls[0]["model_id"] == "vendor/test-model"  # openrouter provider's model
+
+        config_go = replace(make_config(), active_provider="opencode_go", model_id="glm-5.3-flash")
+        engine_go, fake_go = engine_factory([md_with_words(10)])
+        engine_go.summarize(
+            "word " * 100, 100, CompressionRatio.X10, config_go, threading.Event()
+        )
+        assert fake_go.calls[0]["model_id"] == "glm-5.3-flash"  # bare Go ID, not vendor/test-model
+
+    def test_one_stable_session_across_all_calls_of_a_run(self, engine_factory, counter):
+        config = make_config(context_window_tokens=4096)
+        paragraph = " ".join(["sentence"] * 200)
+        text = "\n\n".join([paragraph] * 30)  # forces chunking
+        source_words = counter.count_plain_words(text)
+        responses = [md_with_words(100)] * 8 + [md_with_words(600)]
+        engine, fake = engine_factory(responses)
+        engine.summarize(text, source_words, CompressionRatio.X10, config, threading.Event())
+        assert len(fake.calls) > 2
+        sessions = {call["session_id"] for call in fake.calls}
+        assert len(sessions) == 1
+        assert all(str(s).startswith("ses_") for s in sessions)
+
+    def test_distinct_sessions_for_distinct_runs(self, engine_factory):
+        engine, fake = engine_factory([md_with_words(10), md_with_words(10)])
+        for _ in range(2):
+            engine.summarize(
+                "word " * 100, 100, CompressionRatio.X10, make_config(), threading.Event()
+            )
+        assert len(fake.calls) == 2
+        assert fake.calls[0]["session_id"] != fake.calls[1]["session_id"]
 
 
 class TestRatioRetryLoop:

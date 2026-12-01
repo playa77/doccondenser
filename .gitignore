@@ -1,19 +1,39 @@
-# Python
+# --- Python ---
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
+.eggs/
 .venv/
+venv/
+.python-version
+
+# --- Build artifacts ---
 build/
 dist/
-*.spec.bak
+*.manifest
+# Keep the tracked spec; ignore local scratch copies only
+pyinstaller/*.spec.bak
 
-# Tooling caches
+# --- Tooling caches ---
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
 
-# PyInstaller
-*.manifest
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
 
-# Superpowers scratch
+# --- Project ---
+# Superpowers plan/scratch state
 .superpowers/
+# Local env files (keys must live in ~/.config/doccondenser, never in-repo)
+.env
+.env.*

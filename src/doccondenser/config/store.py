@@ -16,7 +16,27 @@ from doccondenser.domain.models import (
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "doccondenser"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 
-DEFAULT_MODEL_ID = "z-ai/glm-5.3-flash"
+# Defaults verified against the live catalogs on 2026-12-01:
+# - OpenRouter GET /api/v1/models  → "z-ai/glm-5.3-flash" (vendor/model slug).
+# - OpenCode Go GET /inference/go/v1/models → "glm-5.3-flash" (bare ID).
+# Go endpoint per https://opencode.ai/docs/console/harnesses ("Base URLs"):
+# Go plans are served from https://opencode.ai/inference/go + /openai/v1.
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+
+_DEFAULT_MODEL_IDS: dict[ProviderId, str] = {
+    "openrouter": "z-ai/glm-5.3-flash",
+    "opencode_go": "glm-5.3-flash",
+}
+DEFAULT_MODEL_ID = _DEFAULT_MODEL_IDS["openrouter"]
+
+# Known-bad OpenCode Go URLs shipped by earlier versions (design §330 marked
+# the first one as [ASSUMPTION]); migrated on load so existing configs heal.
+_STALE_OPENCODE_GO_URLS = {
+    "https://api.opencode.ai/v1",
+    "https://opencode.ai/zen/go/v1",
+}
+
 _PROVIDER_IDS: tuple[ProviderId, ...] = ("openrouter", "opencode_go")
 
 _FIELD_RANGES: dict[str, tuple[int, int]] = {
@@ -29,11 +49,28 @@ _FIELD_RANGES: dict[str, tuple[int, int]] = {
 
 def _default_provider(provider_id: ProviderId) -> ProviderConfig:
     presets: dict[ProviderId, tuple[str, str]] = {
-        "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1"),
-        "opencode_go": ("OpenCode Go", "https://api.opencode.ai/v1"),
+        "openrouter": ("OpenRouter", OPENROUTER_BASE_URL),
+        "opencode_go": ("OpenCode Go", OPENCODE_GO_BASE_URL),
     }
     label, base_url = presets[provider_id]
-    return ProviderConfig(id=provider_id, label=label, base_url=base_url, api_key="")
+    return ProviderConfig(
+        id=provider_id,
+        label=label,
+        base_url=base_url,
+        api_key="",
+        model_id=_DEFAULT_MODEL_IDS[provider_id],
+    )
+
+
+def _model_id_shape_ok(provider_id: ProviderId, model_id: str) -> bool:
+    """The two gateways use disjoint model-ID namespaces (live-verified).
+
+    OpenRouter slugs are always ``vendor/model``; OpenCode Go IDs are bare
+    (all 35 Go models on 2026-12-01 were slash-free).
+    """
+    if provider_id == "openrouter":
+        return "/" in model_id
+    return "/" not in model_id
 
 
 def _is_valid_base_url(url: str) -> bool:
@@ -106,25 +143,34 @@ class ConfigStore:
         os.chmod(self._path, 0o600)
 
     def _to_json(self, config: AppConfig) -> dict:
+        providers_json: dict[str, dict[str, str]] = {}
+        for pid, provider in config.providers.items():
+            providers_json[pid] = {
+                "label": provider.label,
+                "base_url": self._migrate_base_url(pid, provider.base_url),
+                "api_key": provider.api_key,
+                "model_id": provider.model_id.strip(),
+            }
+        active_model = providers_json[config.active_provider]["model_id"]
         return {
             "schema_version": 2,  # always write current schema
             "active_provider": config.active_provider,
-            "model_id": config.model_id,
+            "model_id": active_model,  # mirror of the active provider's model
             "last_folder": config.last_folder,
             "last_ratios": list(config.last_ratios),
             "ratio_tolerance_pct": config.ratio_tolerance_pct,
             "max_ratio_retries": config.max_ratio_retries,
             "context_window_tokens": config.context_window_tokens,
             "request_timeout_sec": config.request_timeout_sec,
-            "providers": {
-                pid: {
-                    "label": provider.label,
-                    "base_url": provider.base_url,
-                    "api_key": provider.api_key,
-                }
-                for pid, provider in config.providers.items()
-            },
+            "providers": providers_json,
         }
+
+    @staticmethod
+    def _migrate_base_url(provider_id: ProviderId, base_url: str) -> str:
+        """Replace only the KNOWN-bad shipped defaults; keep custom URLs."""
+        if provider_id == "opencode_go" and base_url.strip() in _STALE_OPENCODE_GO_URLS:
+            return OPENCODE_GO_BASE_URL
+        return base_url
 
     def _parse(self, raw: object) -> AppConfig:
         if not isinstance(raw, dict):
@@ -132,7 +178,6 @@ class ConfigStore:
         try:
             schema_version = raw["schema_version"]
             active_provider = raw["active_provider"]
-            model_id = raw["model_id"]
             last_folder = raw["last_folder"]
             providers_raw = raw["providers"]
             extra: dict[str, int] = {key: raw[key] for key in _FIELD_RANGES}
@@ -159,8 +204,9 @@ class ConfigStore:
             raise ConfigError(
                 f"last_ratios entries must be one of 5, 10, 20 (got {last_ratios!r})."
             )
-        if not isinstance(model_id, str) or not model_id.strip():
-            raise ConfigError("model_id must be a non-empty string.")
+        # Legacy single model_id: pre-per-provider files only; the per-provider
+        # values (present in current files) take precedence.
+        legacy_model_id = raw.get("model_id")
         if not isinstance(last_folder, str):
             raise ConfigError("last_folder must be a string.")
         if not isinstance(providers_raw, dict):
@@ -185,8 +231,11 @@ class ConfigStore:
             providers[pid] = ProviderConfig(
                 id=pid,
                 label=str(entry.get("label", pid)),
-                base_url=base_url,
+                base_url=self._migrate_base_url(pid, base_url),
                 api_key=str(entry.get("api_key", "")),
+                model_id=self._resolve_model_id(
+                    pid, entry.get("model_id"), active_provider, legacy_model_id
+                ),
             )
 
         if active_provider not in _PROVIDER_IDS:
@@ -197,7 +246,7 @@ class ConfigStore:
         return AppConfig(
             schema_version=2,
             active_provider=active_provider,
-            model_id=model_id.strip(),
+            model_id=providers[active_provider].model_id,  # mirror of active provider
             last_folder=last_folder,
             last_ratios=list(last_ratios),
             ratio_tolerance_pct=extra["ratio_tolerance_pct"],
@@ -207,7 +256,63 @@ class ConfigStore:
             providers=providers,
         )
 
+    @staticmethod
+    def _resolve_model_id(
+        provider_id: ProviderId,
+        entry_value: object,
+        active_provider: object,
+        legacy_value: object,
+    ) -> str:
+        """Resolve a provider's model ID, migrating legacy single-model files.
+
+        Priority: the provider's own ``model_id`` → for the *active* provider
+        of a legacy file, the top-level ``model_id`` if it fits this
+        provider's namespace → the provider's verified default.
+        """
+        if isinstance(entry_value, str) and entry_value.strip():
+            model = entry_value.strip()
+        elif (
+            provider_id == active_provider
+            and isinstance(legacy_value, str)
+            and legacy_value.strip()
+            and _model_id_shape_ok(provider_id, legacy_value.strip())
+        ):
+            model = legacy_value.strip()
+        else:
+            model = _DEFAULT_MODEL_IDS[provider_id]
+
+        if not _model_id_shape_ok(provider_id, model):
+            expected = (
+                "a vendor-prefixed OpenRouter ID (vendor/model)"
+                if provider_id == "openrouter"
+                else "a bare OpenCode Go model ID (no vendor prefix)"
+            )
+            raise ConfigError(
+                f"providers.{provider_id}.model_id {model!r} is invalid for this "
+                f"provider: expected {expected}."
+            )
+        return model
+
     def _check(self, config: AppConfig) -> None:
+        # Save-time gate: every provider must carry an explicit, correctly
+        # shaped model ID (loading legacy files may instead heal them).
+        for pid, provider in config.providers.items():
+            model = provider.model_id.strip()
+            if not model:
+                raise ConfigError(
+                    f"Refusing to save invalid config: providers.{pid}.model_id "
+                    "must be a non-empty model ID."
+                )
+            if not _model_id_shape_ok(pid, model):
+                expected = (
+                    "a vendor-prefixed OpenRouter ID (vendor/model)"
+                    if pid == "openrouter"
+                    else "a bare OpenCode Go model ID (no vendor prefix)"
+                )
+                raise ConfigError(
+                    f"Refusing to save invalid config: providers.{pid}.model_id "
+                    f"{model!r} is invalid for this provider: expected {expected}."
+                )
         try:
             self._parse(self._to_json(config))
         except ConfigError as exc:

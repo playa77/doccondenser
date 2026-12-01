@@ -13,7 +13,7 @@ from doccondenser.domain.models import (
     CompressionRatio,
     SummaryResult,
 )
-from doccondenser.llm.client import OpenAICompatClient
+from doccondenser.llm.client import OpenAICompatClient, new_session_id
 from doccondenser.text.word_counter import VisibleWordCounter
 
 _CHARS_PER_TOKEN = 3.5  # conservative heuristic (design §11.6)
@@ -47,9 +47,12 @@ class SummarizationEngine:
         if not text.strip() or source_visible_words <= 0:
             raise EmptyDocumentError("No source text to summarize.")
 
+        # One stable gateway session per summarization run (OpenCode Go
+        # requires a stable per-conversation x-opencode-session).
+        session_id = new_session_id()
         target_words = max(10, round(source_visible_words / ratio.value))
         best_md, chunks_used = self._condense(
-            text, target_words, ratio, config, cancel_event, depth=0
+            text, target_words, ratio, config, cancel_event, depth=0, session_id=session_id
         )
 
         best_delta = abs(self._words.count_markdown_words(best_md) - target_words)
@@ -63,6 +66,7 @@ class SummarizationEngine:
                 config,
                 cancel_event,
                 _adjust_prompt(actual, target_words),
+                session_id=session_id,
             )
             attempts += 1
             revised_words = self._words.count_markdown_words(revised)
@@ -93,11 +97,14 @@ class SummarizationEngine:
         config: AppConfig,
         cancel_event: threading.Event,
         depth: int,
+        session_id: str,
     ) -> tuple[str, int]:
         safe_input_tokens = int(config.context_window_tokens * _INPUT_BUDGET_SHARE)
         if self._estimate_tokens(text) <= safe_input_tokens:
             return (
-                self._call_llm(config, cancel_event, _condense_prompt(target_words), text),
+                self._call_llm(
+                    config, cancel_event, _condense_prompt(target_words), text, session_id
+                ),
                 1,
             )
 
@@ -108,19 +115,22 @@ class SummarizationEngine:
             chunk_target = max(40, round(chunk_words / max(2, ratio.value / 2)))
             partials.append(
                 self._call_llm(
-                    config, cancel_event, _chunk_prompt(chunk_target), chunk
+                    config, cancel_event, _chunk_prompt(chunk_target), chunk, session_id
                 )
             )
         combined = "\n\n".join(partials)
         if self._estimate_tokens(combined) > safe_input_tokens:
             if depth < _MAX_RECURSION_DEPTH:
                 combined, _ = self._condense(
-                    combined, target_words, ratio, config, cancel_event, depth + 1
+                    combined, target_words, ratio, config, cancel_event,
+                    depth + 1, session_id,
                 )
             else:  # pragma: no cover - converges far earlier in practice
                 combined = combined[: int(safe_input_tokens * _CHARS_PER_TOKEN)]
         return (
-            self._call_llm(config, cancel_event, _synthesis_prompt(target_words), combined),
+            self._call_llm(
+                config, cancel_event, _synthesis_prompt(target_words), combined, session_id
+            ),
             len(chunks),
         )
 
@@ -132,16 +142,20 @@ class SummarizationEngine:
         cancel_event: threading.Event,
         instruction: str,
         document: str = "",
+        session_id: str | None = None,
     ) -> str:
         provider = config.active_provider_config()
         user_prompt = f"{instruction}\n\n{document}" if document else instruction
         return self._llm.chat_completion(
             provider,
-            config.model_id,
+            # Model IDs are per-provider (the gateways do not share a
+            # namespace); the mirror is only a fallback for hand-built configs.
+            provider.model_id or config.model_id,
             _SYSTEM_PROMPT,
             user_prompt,
             config.request_timeout_sec,
             cancel_event,
+            session_id=session_id,
         )
 
     def _split_chunks(self, text: str, safe_input_tokens: int) -> list[tuple[str, int]]:

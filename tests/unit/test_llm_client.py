@@ -1,4 +1,12 @@
-"""Tests for OpenAICompatClient (spec §6.1, §8.9)."""
+"""Tests for OpenAICompatClient (spec §6.1, §8.9).
+
+Provider realities verified live on 2026-12-01:
+- OpenRouter: https://openrouter.ai/api/v1, vendor-prefixed model IDs
+  (e.g. ``z-ai/glm-5.3-flash``), no session header required.
+- OpenCode Go: https://opencode.ai/inference/go/openai/v1, bare model IDs
+  (e.g. ``glm-5.3-flash``), REQUIRED stable ``x-opencode-session`` header and
+  a self-identifying User-Agent (https://opencode.ai/docs/console/go).
+"""
 
 import threading
 
@@ -16,8 +24,22 @@ from doccondenser.domain.models import ProviderConfig
 from doccondenser.llm.client import OpenAICompatClient
 
 PROVIDER = ProviderConfig(
-    id="openrouter", label="OpenRouter", base_url="https://openrouter.ai/api/v1", api_key="sk-test-abc"
+    id="openrouter",
+    label="OpenRouter",
+    base_url="https://openrouter.ai/api/v1",
+    api_key="sk-test-abc",
+    model_id="z-ai/glm-5.3-flash",
 )
+
+GO_PROVIDER = ProviderConfig(
+    id="opencode_go",
+    label="OpenCode Go",
+    base_url="https://opencode.ai/inference/go/openai/v1",
+    api_key="oc-test-abc",
+    model_id="glm-5.3-flash",
+)
+
+GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
 
 
 @pytest.fixture()
@@ -55,6 +77,7 @@ class TestSuccess:
         request = route.calls.last.request
         assert request.headers["Authorization"] == "Bearer sk-test-abc"
         assert request.headers["Content-Type"] == "application/json"
+        assert request.headers["User-Agent"] == "doccondenser/1.0"
         body = __import__("json").loads(request.content)
         assert body == {
             "model": "z-ai/glm-5.3-flash",
@@ -64,6 +87,44 @@ class TestSuccess:
             ],
             "temperature": 0.2,
         }
+
+
+class TestProviderSpecificHeaders:
+    """Each gateway's contract is honored, not just the OpenAI common core."""
+
+    @respx.mock
+    def test_openrouter_sends_no_session_header(self, client):
+        route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+            return_value=ok_response()
+        )
+        client.chat_completion(PROVIDER, "m", "s", "u", 30, threading.Event())
+        assert "x-opencode-session" not in route.calls.last.request.headers
+
+    @respx.mock
+    def test_opencode_go_session_header_stable_when_given(self, client):
+        """A conversation's calls must reuse ONE session id (Go routing/cache)."""
+        route = respx.post(GO_URL).mock(return_value=ok_response())
+        for _ in range(2):
+            client.chat_completion(
+                GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event(),
+                session_id="ses_fixed-conversation",
+            )
+        sessions = [call.request.headers["x-opencode-session"] for call in route.calls]
+        assert sessions == ["ses_fixed-conversation", "ses_fixed-conversation"]
+
+    @respx.mock
+    def test_opencode_go_generates_session_when_not_given(self, client):
+        route = respx.post(GO_URL).mock(return_value=ok_response())
+        client.chat_completion(GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event())
+        session = route.calls.last.request.headers["x-opencode-session"]
+        assert session.startswith("ses_") and len(session) > len("ses_")
+
+    @respx.mock
+    def test_opencode_go_identifying_user_agent(self, client):
+        """Go rejects generic SDK/HTTP-library user agents; must identify itself."""
+        route = respx.post(GO_URL).mock(return_value=ok_response())
+        client.chat_completion(GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event())
+        assert route.calls.last.request.headers["User-Agent"] == "doccondenser/1.0"
 
 
 class TestAuthFailFast:
@@ -144,6 +205,78 @@ class TestTransientRetries:
         assert route.call_count == 3  # 1 + 2 retries
 
 
+class TestEmptyContent:
+    """Reasoning models can return content=null with only reasoning text.
+
+    Observed live on OpenRouter's z-ai/glm-5.3-flash: an otherwise valid
+    response with content=None and reasoning text. One bounded retry — a
+    repeat call normally produces content — must happen before failing.
+    """
+
+    @respx.mock
+    def test_null_content_retried_once_then_content(self, client, no_backoff):
+        route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+            side_effect=[
+                httpx.Response(200, json={
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "reasoning": "thought hard, said nothing",
+                        },
+                    }],
+                }),
+                ok_response(),
+            ]
+        )
+        result = client.chat_completion(PROVIDER, "m", "s", "u", 30, threading.Event())
+        assert result == "# Summary\nwords here"
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_null_content_exhausted_raises_clear_error(self, client, no_backoff):
+        route = respx.post(GO_URL).mock(
+            return_value=httpx.Response(200, json={
+                "choices": [{"message": {"role": "assistant", "content": None}}],
+            })
+        )
+        with pytest.raises(LlmApiError, match="no content"):
+            client.chat_completion(GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event())
+        # 1 + EMPTY_CONTENT_RETRIES(1), independent of the 429/5xx budget.
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_empty_string_content_retried_too(self, client, no_backoff):
+        """content=\"\" is as useless as null for a summarizer."""
+        route = respx.post(GO_URL).mock(
+            side_effect=[
+                httpx.Response(200, json={
+                    "choices": [{"message": {"role": "assistant", "content": ""}}],
+                }),
+                ok_response("recovered"),
+            ]
+        )
+        assert client.chat_completion(GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event()) == "recovered"
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_cancel_during_empty_content_backoff_aborts(self, client, no_backoff, monkeypatch):
+        respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json={
+                "choices": [{"message": {"role": "assistant", "content": None}}],
+            })
+        )
+        event = threading.Event()
+
+        def set_cancel(seconds, timeout=None):
+            event.set()
+            return True
+
+        monkeypatch.setattr(event, "wait", set_cancel)
+        with pytest.raises(CancelledError):
+            client.chat_completion(PROVIDER, "m", "s", "u", 30, event)
+
+
 class TestTransportSecurity:
     @respx.mock
     def test_localhost_http_allowed(self, client):
@@ -158,7 +291,6 @@ class TestTransportSecurity:
         insecure = ProviderConfig(id="openrouter", label="L", base_url="http://evil.example.com/v1", api_key="k")
         with pytest.raises(LlmApiError, match="https"):
             client.chat_completion(insecure, "m", "s", "u", 30, threading.Event())
-
 
     def test_localhost_lookalike_rejected_before_request(self, client):
         """http://localhost.evil.example.com must NOT pass as local (#review-5)."""

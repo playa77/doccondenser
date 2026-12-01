@@ -20,6 +20,9 @@ class ProviderConfig:
     label: str
     base_url: str
     api_key: str
+    # Model IDs are per-provider: gateways do not share a namespace
+    # (OpenRouter: "vendor/model"; OpenCode Go: bare IDs).
+    model_id: str = ""
 
 
 @dataclass(frozen=True)

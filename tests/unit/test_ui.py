@@ -212,14 +212,28 @@ class TestSettingsDialog:
     def test_round_trip_updates_config(self, config):
         dialog = SettingsDialog(config)
         dialog.findChild(QObject, "provider_combo").setCurrentIndex(1)  # opencode_go
-        dialog.findChild(QObject, "model_id").setText("other/model-1")
+        model_field = dialog.findChild(QObject, "model_id")
+        # Switching provider repopulates the model field with THAT provider's ID.
+        assert model_field.text() == "glm-5.3-flash"
+        model_field.setText("kimi-k3")
         dialog.findChild(QObject, "api_key_openrouter").setText("sk-new-key")
         dialog.findChild(QObject, "context_window_tokens").setValue(8192)
         updated = dialog.get_updated_config()
         assert updated.active_provider == "opencode_go"
-        assert updated.model_id == "other/model-1"
+        assert updated.providers["opencode_go"].model_id == "kimi-k3"
+        assert updated.model_id == "kimi-k3"  # mirror of active provider's model
         assert updated.providers["openrouter"].api_key == "sk-new-key"
+        # The non-active provider keeps its own model ID.
+        assert updated.providers["openrouter"].model_id == "vendor/test-model"
         assert updated.context_window_tokens == 8192
+
+    def test_model_field_shows_active_providers_model(self, config):
+        dialog = SettingsDialog(config)  # active: openrouter
+        assert dialog.findChild(QObject, "model_id").text() == "vendor/test-model"
+        dialog.findChild(QObject, "provider_combo").setCurrentIndex(0)
+        assert dialog.findChild(QObject, "model_id").text() == "vendor/test-model"
+        dialog.findChild(QObject, "provider_combo").setCurrentIndex(1)
+        assert dialog.findChild(QObject, "model_id").text() == "glm-5.3-flash"
 
     def test_api_key_fields_masked(self, config):
         dialog = SettingsDialog(config)

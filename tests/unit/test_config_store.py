@@ -1,4 +1,13 @@
-"""Tests for ConfigStore: defaults, permissions, round-trip, validation."""
+"""Tests for ConfigStore: defaults, permissions, round-trip, validation.
+
+Provider realities verified live on 2026-12-01:
+- OpenRouter base URL: https://openrouter.ai/api/v1; model IDs are
+  vendor-prefixed (``vendor/model``).
+- OpenCode Go base URL: https://opencode.ai/inference/go/openai/v1; model IDs
+  are bare (no vendor prefix). The previously shipped default
+  (``https://api.opencode.ai/v1``) was a wrong assumption and must be
+  migrated on load.
+"""
 
 import json
 import os
@@ -13,6 +22,9 @@ from doccondenser.domain.models import (
     ProviderConfig,
 )
 
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+GO_URL = "https://opencode.ai/inference/go/openai/v1"
+
 
 def make_store(tmp_path):
     return ConfigStore(tmp_path / "config.json")
@@ -23,8 +35,8 @@ class TestDefaultCreation:
         store = make_store(tmp_path)
         config = store.load()
         assert (tmp_path / "config.json").exists()
-        assert config.model_id == "z-ai/glm-5.3-flash"
         assert config.active_provider == "openrouter"
+        assert config.model_id == "z-ai/glm-5.3-flash"  # mirror of active provider
         assert config.last_ratios == [10]
         assert config.last_folder == ""
         assert config.ratio_tolerance_pct == 15
@@ -32,6 +44,18 @@ class TestDefaultCreation:
         assert config.context_window_tokens == 32000
         assert config.request_timeout_sec == 120
         assert set(config.providers) == {"openrouter", "opencode_go"}
+
+    def test_provider_presets_are_current_and_verified(self, tmp_path):
+        """Base URLs and per-provider model IDs match the live catalogs."""
+        config = make_store(tmp_path).load()
+        orc = config.providers["openrouter"]
+        go = config.providers["opencode_go"]
+        assert orc.base_url == OPENROUTER_URL
+        assert go.base_url == GO_URL
+        assert orc.model_id == "z-ai/glm-5.3-flash"  # vendor-prefixed (live list)
+        assert go.model_id == "glm-5.3-flash"  # bare (live Go list)
+        # Model ID namespaces never cross providers.
+        assert "/" in orc.model_id and "/" not in go.model_id
 
     def test_created_file_and_dir_permissions(self, tmp_path):
         store = make_store(tmp_path)
@@ -47,29 +71,50 @@ class TestDefaultCreation:
 
 
 class TestRoundTrip:
-    def test_save_load_preserves_fields(self, tmp_path):
+    def make_config(self, tmp_path, active="openrouter", **provider_models):
         store = make_store(tmp_path)
         config = store.load()
-        updated = type(config)(
-            schema_version=2,
-            active_provider="opencode_go",
-            model_id="some/other-model",
+        providers = dict(config.providers)
+        for pid, model in provider_models.items():
+            providers[pid] = replace_provider_model(providers[pid], model)
+        active_model = provider_models.get(active, providers[active].model_id)
+        return store, AppConfig(
+            schema_version=config.schema_version,
+            active_provider=active,
+            model_id=active_model,
             last_folder="/mnt/share/docs",
             last_ratios=[5, 10, 20],
             ratio_tolerance_pct=20,
             max_ratio_retries=1,
             context_window_tokens=64000,
             request_timeout_sec=60,
-            providers=config.providers,
+            providers=providers,
+        )
+
+    def test_save_load_preserves_fields(self, tmp_path):
+        store, updated = self.make_config(
+            tmp_path, active="opencode_go", opencode_go="kimi-k3"
         )
         store.save(updated)
         reloaded = ConfigStore(tmp_path / "config.json").load()
         assert reloaded == updated
         assert reloaded.active_provider == "opencode_go"
+        assert reloaded.providers["opencode_go"].model_id == "kimi-k3"
+        assert reloaded.model_id == "kimi-k3"  # mirror follows active provider
         assert reloaded.last_ratios == [5, 10, 20]
-        assert reloaded.model_id == "some/other-model"
         assert reloaded.last_folder == "/mnt/share/docs"
         assert reloaded.context_window_tokens == 64000
+
+    def test_per_provider_models_survive_save_load(self, tmp_path):
+        store, updated = self.make_config(
+            tmp_path, openrouter="z-ai/glm-5.3", opencode_go="deepseek-v4-pro"
+        )
+        store.save(updated)
+        reloaded = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded.providers["openrouter"].model_id == "z-ai/glm-5.3"
+        assert reloaded.providers["opencode_go"].model_id == "deepseek-v4-pro"
+        # Top-level is a mirror of the ACTIVE provider's model.
+        assert reloaded.model_id == reloaded.providers[reloaded.active_provider].model_id
 
     def test_saved_file_stays_0600(self, tmp_path):
         store = make_store(tmp_path)
@@ -84,8 +129,9 @@ class TestRoundTrip:
         providers["openrouter"] = ProviderConfig(
             id="openrouter",
             label="OpenRouter",
-            base_url="https://openrouter.ai/api/v1",
+            base_url=OPENROUTER_URL,
             api_key="sk-test-123",
+            model_id=providers["openrouter"].model_id,
         )
         updated = AppConfig(
             schema_version=config.schema_version,
@@ -103,6 +149,12 @@ class TestRoundTrip:
         raw = json.loads((tmp_path / "config.json").read_text())
         assert raw["providers"]["openrouter"]["api_key"] == "sk-test-123"
         assert updated.providers["openrouter"].api_key == "sk-test-123"
+
+
+def replace_provider_model(provider: ProviderConfig, model_id: str) -> ProviderConfig:
+    from dataclasses import replace
+
+    return replace(provider, model_id=model_id)
 
 
 class TestValidation:
@@ -204,8 +256,156 @@ class TestValidation:
         assert store.default_config() == store.load()
 
 
-class TestV1Migration:
-    """Dan's existing v1 config (last_ratio: int) must survive the upgrade."""
+class TestModelIdValidation:
+    """Model-ID namespaces differ per gateway (live-verified catalogs)."""
+
+    def test_openrouter_model_without_slash_rejected(self, tmp_path):
+        store = make_store(tmp_path)
+        config = store.load()
+        providers = dict(config.providers)
+        providers["openrouter"] = replace_provider_model(
+            providers["openrouter"], "glm-5.3-flash"  # bare: Go's namespace
+        )
+        bad = AppConfig(
+            schema_version=config.schema_version,
+            active_provider="openrouter",
+            model_id="glm-5.3-flash",
+            last_folder=config.last_folder,
+            last_ratios=config.last_ratios,
+            ratio_tolerance_pct=config.ratio_tolerance_pct,
+            max_ratio_retries=config.max_ratio_retries,
+            context_window_tokens=config.context_window_tokens,
+            request_timeout_sec=config.request_timeout_sec,
+            providers=providers,
+        )
+        with pytest.raises(ConfigError, match="vendor/model"):
+            store.validate(bad)
+
+    def test_opencode_model_with_slash_rejected(self, tmp_path):
+        store = make_store(tmp_path)
+        config = store.load()
+        providers = dict(config.providers)
+        providers["opencode_go"] = replace_provider_model(
+            providers["opencode_go"], "z-ai/glm-5.3-flash"  # OpenRouter's namespace
+        )
+        bad = AppConfig(
+            schema_version=config.schema_version,
+            active_provider="opencode_go",
+            model_id="z-ai/glm-5.3-flash",
+            last_folder=config.last_folder,
+            last_ratios=config.last_ratios,
+            ratio_tolerance_pct=config.ratio_tolerance_pct,
+            max_ratio_retries=config.max_ratio_retries,
+            context_window_tokens=config.context_window_tokens,
+            request_timeout_sec=config.request_timeout_sec,
+            providers=providers,
+        )
+        with pytest.raises(ConfigError, match="bare"):
+            store.validate(bad)
+
+    def test_empty_provider_model_rejected(self, tmp_path):
+        store = make_store(tmp_path)
+        config = store.load()
+        providers = dict(config.providers)
+        providers["openrouter"] = replace_provider_model(providers["openrouter"], "   ")
+        bad = AppConfig(
+            schema_version=config.schema_version,
+            active_provider=config.active_provider,
+            model_id=config.model_id,
+            last_folder=config.last_folder,
+            last_ratios=config.last_ratios,
+            ratio_tolerance_pct=config.ratio_tolerance_pct,
+            max_ratio_retries=config.max_ratio_retries,
+            context_window_tokens=config.context_window_tokens,
+            request_timeout_sec=config.request_timeout_sec,
+            providers=providers,
+        )
+        with pytest.raises(ConfigError, match="non-empty"):
+            store.validate(bad)
+
+
+class TestLegacyMigration:
+    """Config files written by older versions must load and self-correct."""
+
+    def write_legacy(self, tmp_path, *, active="openrouter", model_id="z-ai/glm-5.3-flash",
+                     go_url="https://api.opencode.ai/v1"):
+        """A pre-per-provider-model v2 file: one top-level model_id, old URLs."""
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({
+            "schema_version": 2,
+            "active_provider": active,
+            "model_id": model_id,
+            "last_folder": "/mnt/books",
+            "last_ratios": [10],
+            "ratio_tolerance_pct": 15,
+            "max_ratio_retries": 2,
+            "context_window_tokens": 32000,
+            "request_timeout_sec": 120,
+            "providers": {
+                "openrouter": {"label": "OpenRouter", "base_url": OPENROUTER_URL, "api_key": "sk-kept"},
+                "opencode_go": {"label": "OpenCode Go", "base_url": go_url, "api_key": "oc-kept"},
+            },
+        }))
+        return path
+
+    def test_wrong_opencode_url_migrated(self, tmp_path):
+        path = self.write_legacy(tmp_path)
+        config = ConfigStore(path).load()
+        assert config.providers["opencode_go"].base_url == GO_URL
+        assert config.providers["openrouter"].api_key == "sk-kept"
+        assert config.providers["opencode_go"].api_key == "oc-kept"
+
+    def test_stale_zen_url_migrated_too(self, tmp_path):
+        path = self.write_legacy(
+            tmp_path, go_url="https://opencode.ai/zen/go/v1"
+        )
+        config = ConfigStore(path).load()
+        assert config.providers["opencode_go"].base_url == GO_URL
+
+    def test_custom_urls_left_alone(self, tmp_path):
+        path = self.write_legacy(
+            tmp_path, go_url="https://my-proxy.example.org/v1"
+        )
+        config = ConfigStore(path).load()
+        assert config.providers["opencode_go"].base_url == "https://my-proxy.example.org/v1"
+
+    def test_active_provider_inherits_matching_top_level_model(self, tmp_path):
+        path = self.write_legacy(tmp_path, model_id="z-ai/glm-5.3")
+        config = ConfigStore(path).load()
+        assert config.providers["openrouter"].model_id == "z-ai/glm-5.3"
+        assert config.model_id == "z-ai/glm-5.3"
+
+    def test_wrong_namespace_top_level_model_falls_back_to_default(self, tmp_path):
+        # Top-level bare ID with openrouter active → invalid there → default.
+        path = self.write_legacy(tmp_path, model_id="glm-5.3-flash")
+        config = ConfigStore(path).load()
+        assert config.providers["openrouter"].model_id == "z-ai/glm-5.3-flash"
+        assert config.model_id == "z-ai/glm-5.3-flash"
+
+    def test_opencode_active_slashful_model_falls_back(self, tmp_path):
+        path = self.write_legacy(
+            tmp_path, active="opencode_go", model_id="z-ai/glm-5.3-flash"
+        )
+        config = ConfigStore(path).load()
+        assert config.providers["opencode_go"].model_id == "glm-5.3-flash"
+        assert config.model_id == "glm-5.3-flash"
+
+    def test_opencode_active_bare_model_inherits(self, tmp_path):
+        path = self.write_legacy(
+            tmp_path, active="opencode_go", model_id="kimi-k3"
+        )
+        config = ConfigStore(path).load()
+        assert config.providers["opencode_go"].model_id == "kimi-k3"
+        assert config.providers["openrouter"].model_id == "z-ai/glm-5.3-flash"
+
+    def test_migration_persists_on_save(self, tmp_path):
+        path = self.write_legacy(tmp_path)
+        config = ConfigStore(path).load()
+        ConfigStore(path).save(config)
+        raw = json.loads(path.read_text())
+        assert raw["providers"]["opencode_go"]["base_url"] == GO_URL
+        assert raw["providers"]["openrouter"]["model_id"] == "z-ai/glm-5.3-flash"
+        assert raw["providers"]["opencode_go"]["model_id"] == "glm-5.3-flash"
 
     def test_v1_last_ratio_migrates_to_list(self, tmp_path):
         path = tmp_path / "config.json"
@@ -220,13 +420,14 @@ class TestV1Migration:
             "context_window_tokens": 32000,
             "request_timeout_sec": 120,
             "providers": {
-                "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "api_key": "sk-kept"},
+                "openrouter": {"label": "OpenRouter", "base_url": OPENROUTER_URL, "api_key": "sk-kept"},
                 "opencode_go": {"label": "OpenCode Go", "base_url": "https://api.opencode.ai/v1", "api_key": ""},
             },
         }))
         config = ConfigStore(path).load()
         assert config.last_ratios == [20]
         assert config.providers["openrouter"].api_key == "sk-kept"
+        assert config.providers["opencode_go"].base_url == GO_URL
         # Round-trip: saving upgrades the file to v2 with the list form.
         store = ConfigStore(path)
         store.save(config)

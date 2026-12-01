@@ -60,9 +60,13 @@ class SettingsDialog(QDialog):
         self._show_keys.toggled.connect(self._toggle_key_visibility)
         form.addRow("", self._show_keys)
 
-        self._model_id = QLineEdit(config.model_id)
+        # Model IDs are per-provider (the gateways do not share a namespace):
+        # the field follows the active provider and is written back to it.
+        active = config.providers[config.active_provider]
+        self._model_id = QLineEdit(active.model_id or config.model_id)
         self._model_id.setObjectName("model_id")
         form.addRow("Model ID:", self._model_id)
+        self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
         self._context_tokens = QSpinBox()
         self._context_tokens.setObjectName("context_window_tokens")
@@ -104,6 +108,7 @@ class SettingsDialog(QDialog):
     def get_updated_config(self) -> AppConfig | None:
         """Collect, validate and return the new config — None if invalid."""
         provider_id = cast(ProviderId, self._provider_combo.currentData())
+        active_model = self._model_id.text().strip()
         providers: dict[ProviderId, ProviderConfig] = {}
         for pid in _PROVIDER_ORDER:
             original = self._config.providers[pid]
@@ -112,11 +117,14 @@ class SettingsDialog(QDialog):
                 label=original.label,
                 base_url=self._base_urls[pid].text().strip(),
                 api_key=self._api_keys[pid].text(),
+                # Only the ACTIVE provider's model is edited here; the other
+                # provider keeps its own ID (namespaces differ per gateway).
+                model_id=active_model if pid == provider_id else original.model_id,
             )
         candidate = AppConfig(
             schema_version=self._config.schema_version,
             active_provider=provider_id,
-            model_id=self._model_id.text().strip(),
+            model_id=active_model,  # mirror of the active provider's model
             last_folder=self._config.last_folder,
             last_ratios=self._config.last_ratios,
             ratio_tolerance_pct=self._tolerance.value(),
@@ -132,6 +140,14 @@ class SettingsDialog(QDialog):
             self._warning.show()
             return None
         return candidate
+
+    # -- internals -----------------------------------------------------------
+
+    def _on_provider_changed(self, index: int) -> None:
+        provider_id = self._provider_combo.itemData(index)
+        provider = self._config.providers.get(provider_id)
+        if provider is not None:
+            self._model_id.setText(provider.model_id)
 
     # -- internals -----------------------------------------------------------
 
