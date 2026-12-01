@@ -52,7 +52,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
     controller.paste_failed.connect(lambda msg: pytest.fail(f"paste failed: {msg}"))
 
     controller.start_paste(
-        docs, "first pasted text with words " * 10, CompressionRatio.X10, config
+        docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: bool(results), timeout=30000)
     first = docs / "2026-12-01-001.md"
@@ -60,7 +60,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
     assert "condensed paste words" in first.read_text("utf-8")
 
     controller.start_paste(
-        docs, "second pasted text with words " * 10, CompressionRatio.X10, config
+        docs, "second pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: len(results) == 2, timeout=30000)
     second = docs / "2026-12-01-002.md"
@@ -69,7 +69,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
 
     # No dedup: identical paste still produces the next file.
     controller.start_paste(
-        docs, "first pasted text with words " * 10, CompressionRatio.X10, config
+        docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: len(results) == 3, timeout=30000)
     assert (docs / "2026-12-01-003.md").exists()

@@ -7,7 +7,6 @@ from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QLineEdit
 
 from doccondenser.config.store import ConfigStore
-from doccondenser.domain.models import CompressionRatio
 from doccondenser.text.word_counter import VisibleWordCounter
 from doccondenser.ui.main_window import MainWindow
 from doccondenser.ui.settings_dialog import SettingsDialog
@@ -92,9 +91,23 @@ class TestMainWindowLayout:
         window = window_factory(with_key(config))
         assert widget(window, "banner").isHidden()
 
-    def test_ratio_defaults_to_last_ratio(self, window_factory, config):
-        window = window_factory(replace(config, last_ratio=CompressionRatio.X20))
+    def test_ratio_checkboxes_multi_select_and_restore(self, window_factory, config):
+        """Ratios are checkboxes: one, two, or all three selectable (#Dan-v2)."""
+        from PySide6.QtWidgets import QCheckBox
+
+        window = window_factory(replace(config, last_ratios=[5, 20]))
+        for name in ("ratio_5", "ratio_10", "ratio_20"):
+            widget(window, name)
+            assert isinstance(widget(window, name), QCheckBox)
+        assert widget(window, "ratio_5").isChecked()
+        assert not widget(window, "ratio_10").isChecked()
         assert widget(window, "ratio_20").isChecked()
+
+    def test_ratio_defaults_to_last_ratios(self, window_factory, config):
+        window = window_factory(replace(config, last_ratios=[10]))
+        assert widget(window, "ratio_10").isChecked()
+        assert not widget(window, "ratio_5").isChecked()
+        assert not widget(window, "ratio_20").isChecked()
 
 
 class TestMainWindowInteractions:
@@ -125,9 +138,37 @@ class TestMainWindowInteractions:
 
     def test_ratio_change_persists(self, window_factory, config, tmp_path):
         window = window_factory(config)
+        widget(window, "ratio_10").click()  # uncheck 10x
         widget(window, "ratio_5").click()
         reloaded = ConfigStore(tmp_path / "config.json").load()
-        assert reloaded.last_ratio == 5
+        assert reloaded.last_ratios == [5]
+
+    def test_folder_and_ratios_restored_after_restart(
+        self, window_factory, config, tmp_path, monkeypatch, docs_folder
+    ):
+        """Everything user-entered survives a restart: folder + checkboxes."""
+        monkeypatch.setattr(
+            "doccondenser.ui.main_window.QFileDialog.getExistingDirectory",
+            staticmethod(lambda *a, **k: str(docs_folder)),
+        )
+        window = window_factory(replace(config, last_ratios=[10]))
+        widget(window, "btn_browse").click()
+        widget(window, "ratio_10").click()  # uncheck
+        widget(window, "ratio_5").click()
+        widget(window, "ratio_20").click()
+
+        # "Restart": reload config from disk into a fresh MainWindow.
+        reloaded_config = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded_config.last_ratios == [5, 20]
+        window2 = MainWindow(
+            ConfigStore(tmp_path / "config.json"),
+            make_controller(docs_folder),
+            reloaded_config,
+        )
+        assert widget(window2, "folder_display").text() == str(docs_folder)
+        assert widget(window2, "ratio_5").isChecked()
+        assert not widget(window2, "ratio_10").isChecked()
+        assert widget(window2, "ratio_20").isChecked()
 
     def test_start_requires_folder(self, window_factory, config):
         window = window_factory(config)

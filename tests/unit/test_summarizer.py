@@ -43,11 +43,11 @@ class FakeLLM:
 
 
 _BASE_CONFIG = AppConfig(
-    schema_version=1,
+    schema_version=2,
     active_provider="openrouter",
     model_id="test-model",
     last_folder="",
-    last_ratio=CompressionRatio.X10,
+    last_ratios=[10],
     ratio_tolerance_pct=15,
     max_ratio_retries=2,
     context_window_tokens=32000,

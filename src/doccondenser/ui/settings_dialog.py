@@ -118,7 +118,7 @@ class SettingsDialog(QDialog):
             active_provider=provider_id,
             model_id=self._model_id.text().strip(),
             last_folder=self._config.last_folder,
-            last_ratio=self._config.last_ratio,
+            last_ratios=self._config.last_ratios,
             ratio_tolerance_pct=self._tolerance.value(),
             max_ratio_retries=self._retries.value(),
             context_window_tokens=self._context_tokens.value(),

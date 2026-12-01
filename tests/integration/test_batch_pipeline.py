@@ -108,7 +108,7 @@ def test_batch_summarizes_all_formats_and_ignores_rest(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, CompressionRatio.X10, config)
+    controller.start_batch(docs, [CompressionRatio.X10], config)
     qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=30000)
 
     for stem in ("notes", "essay", "page", "report", "letter", "agenda", "memo", "novel", "story"):
@@ -131,6 +131,43 @@ def test_batch_summarizes_all_formats_and_ignores_rest(qtbot, tmp_path, config):
 
 
 @respx.mock
+def test_multi_ratio_batch_writes_every_selected_ratio(qtbot, tmp_path, config):
+    """All three ratios selected: each source gets .5x, .10x and .20x outputs."""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    populate_docs_folder(docs)
+    respx.post(API_URL).mock(side_effect=llm_response)
+
+    controller, _ = real_controller(config)
+    recorder = controller_recorder(controller)
+    controller.start_batch(
+        docs,
+        [CompressionRatio.X5, CompressionRatio.X10, CompressionRatio.X20],
+        config,
+    )
+    qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=60000)
+
+    summary = recorder["summaries"][0]
+    assert summary.cancelled is False
+    # 9 sources × 3 ratios = 27 outputs, all succeeded.
+    assert (summary.succeeded, summary.failed) == (27, 0)
+    for stem in ("notes", "essay", "page", "report", "letter", "agenda", "memo", "novel", "story"):
+        for ratio in (5, 10, 20):
+            output = docs / f"{stem}.{ratio}x.md"
+            assert output.exists(), f"missing {output.name}"
+    # Second run at all three ratios: everything already exists → all skipped.
+    second = controller_recorder(controller)
+    controller.start_batch(
+        docs,
+        [CompressionRatio.X5, CompressionRatio.X10, CompressionRatio.X20],
+        config,
+    )
+    qtbot.wait_until(lambda: bool(second["summaries"]), timeout=60000)
+    assert second["summaries"][0].skipped == 27
+    assert second["summaries"][0].succeeded == 0
+
+
+@respx.mock
 def test_batch_idempotent_second_run_skips_everything(qtbot, tmp_path, config):
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -140,12 +177,12 @@ def test_batch_idempotent_second_run_skips_everything(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     first = controller_recorder(controller)
-    controller.start_batch(docs, CompressionRatio.X10, config)
+    controller.start_batch(docs, [CompressionRatio.X10], config)
     qtbot.wait_until(lambda: bool(first["summaries"]), timeout=30000)
     assert first["summaries"][0].succeeded == 2
 
     second = controller_recorder(controller)
-    controller.start_batch(docs, CompressionRatio.X10, config)
+    controller.start_batch(docs, [CompressionRatio.X10], config)
     qtbot.wait_until(lambda: bool(second["summaries"]), timeout=30000)
 
     summary = second["summaries"][0]
@@ -167,7 +204,7 @@ def test_stem_collision_skips_second_format(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, CompressionRatio.X10, config)
+    controller.start_batch(docs, [CompressionRatio.X10], config)
     qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=30000)
 
     # book.epub sorts before book.pdf; exactly one book.10x.md may exist.
@@ -206,7 +243,7 @@ def test_cancel_mid_batch_preserves_written_summaries(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, CompressionRatio.X10, config)
+    controller.start_batch(docs, [CompressionRatio.X10], config)
 
     qtbot.wait_until(second_request_seen.is_set, timeout=15000)
     assert (docs / "aa.10x.md").exists()  # file 1 fully written before cancel

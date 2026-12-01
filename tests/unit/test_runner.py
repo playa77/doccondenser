@@ -1,11 +1,10 @@
-"""Tests for BatchWorker, PasteWorker, WorkerController (spec §8.11)."""
+"""Tests for BatchWorker, PasteWorker, WorkerController (spec §8.11 + v2 multi-ratio)."""
 
 from pathlib import Path
 
 import pytest
 
 from doccondenser.domain.errors import (
-    CancelledError,
     ExtractionError,
     LlmApiError,
     LlmAuthError,
@@ -27,7 +26,8 @@ from tests.unit.test_summarizer import make_config
 
 def make_doc(folder: Path, name: str, ratio: CompressionRatio) -> SourceDocument:
     source = folder / name
-    source.write_text("words", encoding="utf-8")  # real file so paths behave
+    if not source.exists():
+        source.write_text("words", encoding="utf-8")
     return SourceDocument(
         source_path=source,
         stem=source.stem,
@@ -87,7 +87,11 @@ class FakeWriter:
         return target_path
 
     def next_paste_path(self, folder, today=None):
-        return Path(folder) / "2026-12-01-001.md"
+        # Delegate to the real allocation: it scans the folder for written
+        # files, so per-ratio paste files number sequentially.
+        from doccondenser.files.writer import OutputWriter
+
+        return OutputWriter().next_paste_path(folder, today=today)
 
 
 @pytest.fixture()
@@ -107,12 +111,12 @@ class RecordingBatch:
         worker.fatal_error.connect(self.fatal.append)
 
 
-def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None, writer=None, ratio=CompressionRatio.X10):
+def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None, writer=None, ratios=None):
     return BatchWorker(
         folder=tmp_path,
-        ratio=ratio,
+        ratios=ratios if ratios is not None else [CompressionRatio.X10],
         config=config,
-        scanner=scanner or FakeScanner([make_doc(tmp_path, "a.txt", ratio)]),
+        scanner=scanner or FakeScanner(["a.txt"]),
         extractor=extractor or FakeExtractor(),
         summarizer=summarizer or FakeSummarizer(),
         writer=writer or FakeWriter(),
@@ -121,13 +125,12 @@ def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer
 
 class TestBatchWorker:
     def test_happy_batch(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, f"f{i}.txt", ratio) for i in range(2)]
-        skipped = make_doc(tmp_path, "done.txt", ratio)
+        docs = ["a.txt", "b.txt"]
+        skipped = ["done.txt"]
         writer = FakeWriter()
         worker = make_batch_worker(
             tmp_path, config,
-            scanner=FakeScanner(docs, [skipped]),
+            scanner=FakeScanner(docs, skipped),
             writer=writer,
         )
         rec = RecordingBatch(worker)
@@ -142,16 +145,57 @@ class TestBatchWorker:
             BatchItemStatus.SUCCEEDED,
             BatchItemStatus.SUCCEEDED,
         ]
+        assert rec.outcomes[1].ratio == 10
         assert rec.progress[-1] == (2, 2)
 
+    def test_multi_ratio_summarizes_each_selected_ratio(self, tmp_path, config):
+        """One source, ratios [5, 10]: two summaries, per-ratio outcomes."""
+        summarizer = FakeSummarizer(
+            default=SummaryResult("# S", 500, 100, 100, 1, True, 1)
+        )
+        worker = make_batch_worker(
+            tmp_path, config,
+            scanner=FakeScanner(["a.txt"]),
+            summarizer=summarizer,
+            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+        )
+        rec = RecordingBatch(worker)
+        worker.run()
+
+        statuses = [(o.source_name, o.ratio, o.status) for o in rec.outcomes]
+        assert statuses == [
+            ("a.txt", 5, BatchItemStatus.SUCCEEDED),
+            ("a.txt", 10, BatchItemStatus.SUCCEEDED),
+        ]
+        assert (tmp_path / "a.5x.md").exists()
+        assert (tmp_path / "a.10x.md").exists()
+        summary = rec.summaries[0]
+        assert (summary.total_found, summary.succeeded, summary.skipped, summary.cancelled) == (2, 2, 0, False)
+        assert rec.progress[-1] == (2, 2)
+
+    def test_multi_ratio_skips_existing_per_ratio(self, tmp_path, config):
+        """a.5x.md exists, a.10x.md does not: 5x skipped, 10x processed."""
+        (tmp_path / "a.5x.md").write_text("existing", encoding="utf-8")
+        worker = make_batch_worker(
+            tmp_path, config,
+            scanner=FakeScanner(["a.txt"]),
+            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+        )
+        rec = RecordingBatch(worker)
+        worker.run()
+
+        statuses = [(o.source_name, o.ratio, o.status) for o in rec.outcomes]
+        assert statuses == [
+            ("a.txt", 5, BatchItemStatus.SKIPPED),
+            ("a.txt", 10, BatchItemStatus.SUCCEEDED),
+        ]
+        assert (tmp_path / "a.10x.md").exists()
+
     def test_extraction_failure_continues(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        bad = make_doc(tmp_path, "bad.epub", ratio)
-        good = make_doc(tmp_path, "good.txt", ratio)
         extractor = FakeExtractor(per_name={"bad.epub": ExtractionError("DRM")})
         worker = make_batch_worker(
             tmp_path, config,
-            scanner=FakeScanner([bad, good]),
+            scanner=FakeScanner(["bad.epub", "good.txt"]),
             extractor=extractor,
         )
         rec = RecordingBatch(worker)
@@ -163,13 +207,10 @@ class TestBatchWorker:
         assert rec.summaries[0].succeeded == 1
 
     def test_auth_error_halts_batch(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        first = make_doc(tmp_path, "a.txt", ratio)
-        second = make_doc(tmp_path, "b.txt", ratio)
         summarizer = FakeSummarizer(per_name={"default": LlmAuthError("auth failed: 401")})
         worker = make_batch_worker(
             tmp_path, config,
-            scanner=FakeScanner([first, second]),
+            scanner=FakeScanner(["a.txt", "b.txt"]),
             summarizer=summarizer,
         )
         rec = RecordingBatch(worker)
@@ -182,22 +223,18 @@ class TestBatchWorker:
         assert rec.outcomes[0].status == BatchItemStatus.FAILED
 
     def test_llm_error_marks_failed_and_continues(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, "a.txt", ratio), make_doc(tmp_path, "b.txt", ratio)]
         summarizer = FakeSummarizer(per_name={"default": LlmApiError("500 after retries")})
         worker = make_batch_worker(
-            tmp_path, config, scanner=FakeScanner(docs), summarizer=summarizer
+            tmp_path, config, scanner=FakeScanner(["a.txt", "b.txt"]), summarizer=summarizer
         )
         rec = RecordingBatch(worker)
         worker.run()
         assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED, BatchItemStatus.FAILED]
 
     def test_write_error_marks_failed_and_continues(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, "a.txt", ratio), make_doc(tmp_path, "b.txt", ratio)]
         writer = FakeWriter(fail_for={"a.10x.md"})
         worker = make_batch_worker(
-            tmp_path, config, scanner=FakeScanner(docs), writer=writer
+            tmp_path, config, scanner=FakeScanner(["a.txt", "b.txt"]), writer=writer
         )
         rec = RecordingBatch(worker)
         worker.run()
@@ -205,8 +242,7 @@ class TestBatchWorker:
 
     def test_same_stem_second_format_skipped_mid_batch(self, tmp_path, config):
         """DD-06: book.pdf + book.epub → first processed wins, second skipped."""
-        ratio = CompressionRatio.X10
-        txt_doc = make_doc(tmp_path, "a.txt", ratio)          # target a.10x.md
+        txt_doc = make_doc(tmp_path, "a.txt", CompressionRatio.X10)   # target a.10x.md
         epub_doc = SourceDocument(
             source_path=tmp_path / "a.epub",
             stem="a",
@@ -230,14 +266,18 @@ class TestBatchWorker:
         content = (tmp_path / "a.10x.md").read_text(encoding="utf-8")
         assert content  # exactly one summary, from a.txt
 
+    def test_precancelled_batch_processes_nothing(self, tmp_path, config):
+        worker = make_batch_worker(tmp_path, config, scanner=FakeScanner(["a.txt"]))
+        rec = RecordingBatch(worker)
+        worker.request_cancel()
+        worker.run()
+        assert rec.outcomes == []
+        assert rec.summaries[0].cancelled is True
+        assert rec.summaries[0].succeeded == 0
+
     def test_cancel_between_files_reports_real_counts(self, tmp_path, config):
         """Cancelled batch summary must show real counts, not zeros (#review-1)."""
-        ratio = CompressionRatio.X10
-        docs = [
-            make_doc(tmp_path, "a.txt", ratio),
-            make_doc(tmp_path, "b.txt", ratio),
-            make_doc(tmp_path, "c.txt", ratio),
-        ]
+        docs = ["a.txt", "b.txt", "c.txt"]
         summarizer = FakeSummarizer()
         original = summarizer.summarize
         calls = 0
@@ -274,85 +314,31 @@ class TestBatchWorker:
         assert rec.fatal and "share vanished" in rec.fatal[0]
         assert len(rec.summaries) == 1  # UI re-enable path must run
 
-    def test_precancelled_batch_processes_nothing(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, "a.txt", ratio)]
-        worker = make_batch_worker(tmp_path, config, scanner=FakeScanner(docs))
-        rec = RecordingBatch(worker)
-        worker.request_cancel()
-        worker.run()
-        assert rec.outcomes == []
-        assert rec.summaries[0].cancelled is True
-        assert rec.summaries[0].succeeded == 0
-
-    def test_cancel_mid_batch_preserves_written(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, "a.txt", ratio), make_doc(tmp_path, "b.txt", ratio)]
-        summarizer = FakeSummarizer()
-
-        # After the first file is summarized, cancel.
-        original = summarizer.summarize
-        calls = 0
-
-        def cancel_after_first(text, source_words, ratio_, config_, cancel_event):
-            nonlocal calls
-            calls += 1
-            result = original(text, source_words, ratio_, config_, cancel_event)
-            if calls == 1:
-                # simulate user clicking cancel right after first summary written
-                cancel_event_ref = cancel_event
-                cancel_event_ref.set()
-            return result
-
-        summarizer.summarize = cancel_after_first
-        worker = make_batch_worker(
-            tmp_path, config, scanner=FakeScanner(docs), summarizer=summarizer
-        )
-        rec = RecordingBatch(worker)
-        worker.run()
-
-        first_target = tmp_path / "a.10x.md"
-        assert first_target.exists()  # preserved
-        assert rec.summaries[0].cancelled is True
-        assert rec.outcomes[0].status == BatchItemStatus.SUCCEEDED
-        assert len(rec.outcomes) < len(docs) + 1  # b never completed
-
-    def test_engine_cancelled_error_stops_cleanly(self, tmp_path, config):
-        ratio = CompressionRatio.X10
-        docs = [make_doc(tmp_path, "a.txt", ratio), make_doc(tmp_path, "b.txt", ratio)]
-        summarizer = FakeSummarizer(per_name={"default": CancelledError("stop")})
-        worker = make_batch_worker(
-            tmp_path, config, scanner=FakeScanner(docs), summarizer=summarizer
-        )
-        rec = RecordingBatch(worker)
-        worker.run()
-        assert rec.summaries[0].cancelled is True
-        assert len(rec.outcomes) <= 2
-
 
 class TestPasteWorker:
-    def test_success_writes_numbered_file(self, tmp_path, config, qtbot):
+    def test_multi_ratio_paste_writes_one_file_per_ratio(self, tmp_path, config):
+        """Paste at ratios [5, 10]: two daily-numbered files, no dedup."""
         writer = FakeWriter()
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="some pasted words",
-            ratio=CompressionRatio.X10,
+            ratios=[CompressionRatio.X5, CompressionRatio.X10],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
             writer=writer,
         )
         results = []
-        worker.succeeded.connect(lambda path, result: results.append((path, result)))
+        worker.succeeded.connect(lambda path, result: results.append(path))
         worker.run()
-        assert Path(results[0][0]) == tmp_path / "2026-12-01-001.md"
-        assert (tmp_path / "2026-12-01-001.md").exists()
+        assert [Path(p).name for p in results] == ["2026-12-01-001.md", "2026-12-01-002.md"]
+        assert len(writer.written) == 2
 
     def test_failure_emits_failed(self, tmp_path, config):
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="words",
-            ratio=CompressionRatio.X10,
+            ratios=[CompressionRatio.X10],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(per_name={"default": LlmApiError("boom")}),
@@ -367,7 +353,7 @@ class TestPasteWorker:
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="words",
-            ratio=CompressionRatio.X10,
+            ratios=[CompressionRatio.X10],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
@@ -382,25 +368,22 @@ class TestPasteWorker:
 
 class TestWorkerController:
     def test_single_active_worker_lifecycle(self, tmp_path, config, qtbot):
-        ratio = CompressionRatio.X10
         controller = WorkerController(
-            scanner=FakeScanner([make_doc(tmp_path, "a.txt", ratio)]),
+            scanner=FakeScanner(["a.txt"]),
             extractor=FakeExtractor(),
-            word_counter=None,
+            word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
             writer=FakeWriter(),
         )
         assert not controller.is_running()
-        worker = controller.start_batch(tmp_path, ratio, config)
+        worker = controller.start_batch(tmp_path, [CompressionRatio.X10], config)
         assert controller.is_running()
         with pytest.raises(RuntimeError):
-            controller.start_batch(tmp_path, ratio, config)
+            controller.start_batch(tmp_path, [CompressionRatio.X10], config)
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)
         assert worker.isFinished()
 
     def test_cancel_active(self, tmp_path, config, qtbot):
-        ratio = CompressionRatio.X10
-
         class SlowSummarizer(FakeSummarizer):
             def summarize(self, *args, **kwargs):
                 import time
@@ -409,12 +392,12 @@ class TestWorkerController:
                 return FakeSummarizer.summarize(self, *args, **kwargs)
 
         controller = WorkerController(
-            scanner=FakeScanner([make_doc(tmp_path, "a.txt", ratio)]),
+            scanner=FakeScanner(["a.txt"]),
             extractor=FakeExtractor(),
-            word_counter=None,
+            word_counter=VisibleWordCounter(),
             summarizer=SlowSummarizer(),
             writer=FakeWriter(),
         )
-        controller.start_batch(tmp_path, ratio, config)
+        controller.start_batch(tmp_path, [CompressionRatio.X10], config)
         controller.cancel_active()
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)

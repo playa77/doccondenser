@@ -28,7 +28,7 @@ class AppConfig:
     active_provider: ProviderId
     model_id: str
     last_folder: str
-    last_ratio: CompressionRatio
+    last_ratios: list[int]  # selected ratios across restarts (subset of 5/10/20)
     ratio_tolerance_pct: int
     max_ratio_retries: int
     context_window_tokens: int
@@ -88,6 +88,7 @@ class BatchItemOutcome:
     actual_visible_words: int | None
     target_visible_words: int | None
     within_tolerance: bool | None
+    ratio: int | None = None
 
 
 @dataclass(frozen=True)

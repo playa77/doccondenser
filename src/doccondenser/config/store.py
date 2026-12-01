@@ -8,7 +8,6 @@ from pathlib import Path
 from doccondenser.domain.errors import ConfigError
 from doccondenser.domain.models import (
     AppConfig,
-    CompressionRatio,
     ProviderConfig,
     ProviderId,
     is_local_http,
@@ -56,11 +55,11 @@ class ConfigStore:
 
     def default_config(self) -> AppConfig:
         return AppConfig(
-            schema_version=1,
+            schema_version=2,
             active_provider="openrouter",
             model_id=DEFAULT_MODEL_ID,
             last_folder="",
-            last_ratio=CompressionRatio.X10,
+            last_ratios=[10],
             ratio_tolerance_pct=15,
             max_ratio_retries=2,
             context_window_tokens=32000,
@@ -108,11 +107,11 @@ class ConfigStore:
 
     def _to_json(self, config: AppConfig) -> dict:
         return {
-            "schema_version": config.schema_version,
+            "schema_version": 2,  # always write current schema
             "active_provider": config.active_provider,
             "model_id": config.model_id,
             "last_folder": config.last_folder,
-            "last_ratio": int(config.last_ratio),
+            "last_ratios": list(config.last_ratios),
             "ratio_tolerance_pct": config.ratio_tolerance_pct,
             "max_ratio_retries": config.max_ratio_retries,
             "context_window_tokens": config.context_window_tokens,
@@ -135,23 +134,35 @@ class ConfigStore:
             active_provider = raw["active_provider"]
             model_id = raw["model_id"]
             last_folder = raw["last_folder"]
-            last_ratio = raw["last_ratio"]
             providers_raw = raw["providers"]
             extra: dict[str, int] = {key: raw[key] for key in _FIELD_RANGES}
         except KeyError as exc:
             raise ConfigError(f"Config file {self._path} is missing field {exc}.") from exc
 
-        if schema_version != 1:
+        if schema_version not in (1, 2):
             raise ConfigError(
                 f"Unsupported schema_version {schema_version!r} in {self._path} "
-                "(expected 1)."
+                "(expected 1 or 2)."
+            )
+        # v2: last_ratios (list). v1: last_ratio (int) — migrate on read.
+        if "last_ratios" in raw:
+            last_ratios = raw["last_ratios"]
+        elif "last_ratio" in raw:
+            last_ratios = [raw["last_ratio"]]
+        else:
+            raise ConfigError(f"Config file {self._path} is missing field 'last_ratios'.")
+        if not isinstance(last_ratios, list) or any(
+            isinstance(v, bool) or not isinstance(v, int) for v in last_ratios
+        ):
+            raise ConfigError("last_ratios must be a list of integers.")
+        if any(v not in (5, 10, 20) for v in last_ratios):
+            raise ConfigError(
+                f"last_ratios entries must be one of 5, 10, 20 (got {last_ratios!r})."
             )
         if not isinstance(model_id, str) or not model_id.strip():
             raise ConfigError("model_id must be a non-empty string.")
         if not isinstance(last_folder, str):
             raise ConfigError("last_folder must be a string.")
-        if last_ratio not in (5, 10, 20):
-            raise ConfigError(f"last_ratio must be one of 5, 10, 20 (got {last_ratio!r}).")
         if not isinstance(providers_raw, dict):
             raise ConfigError("providers must be a JSON object.")
 
@@ -184,11 +195,11 @@ class ConfigStore:
             )
 
         return AppConfig(
-            schema_version=1,
+            schema_version=2,
             active_provider=active_provider,
             model_id=model_id.strip(),
             last_folder=last_folder,
-            last_ratio=CompressionRatio(last_ratio),
+            last_ratios=list(last_ratios),
             ratio_tolerance_pct=extra["ratio_tolerance_pct"],
             max_ratio_retries=extra["max_ratio_retries"],
             context_window_tokens=extra["context_window_tokens"],

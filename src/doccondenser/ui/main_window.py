@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTime
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -14,7 +15,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -80,15 +80,21 @@ class MainWindow(QMainWindow):
         layout.addLayout(folder_row)
 
         ratio_row = QHBoxLayout()
-        ratio_row.addWidget(QLabel("Compression ratio:"))
-        self._ratio_buttons = {}
+        ratio_row.addWidget(QLabel("Compression ratios (any combination):"))
+        self._ratio_checkboxes = {}
         for value in ("5", "10", "20"):
-            button = QRadioButton(f"{value}x")
-            button.setObjectName(f"ratio_{value}")
-            button.toggled.connect(self._make_ratio_toggle(value))
-            self._ratio_buttons[value] = button
-            ratio_row.addWidget(button)
-        self._ratio_buttons[str(self._config.last_ratio.value)].setChecked(True)
+            checkbox = QCheckBox(f"{value}x")
+            checkbox.setObjectName(f"ratio_{value}")
+            checkbox.toggled.connect(self._make_ratio_toggle(value))
+            self._ratio_checkboxes[value] = checkbox
+            ratio_row.addWidget(checkbox)
+        checked = {str(v) for v in self._config.last_ratios}
+        for value, checkbox in self._ratio_checkboxes.items():
+            # Block signals: restoring state during __init__ must not fire
+            # save/callback side effects on a half-built widget tree.
+            checkbox.blockSignals(True)
+            checkbox.setChecked(value in checked)
+            checkbox.blockSignals(False)
         ratio_row.addStretch(1)
         layout.addLayout(ratio_row)
 
@@ -149,10 +155,8 @@ class MainWindow(QMainWindow):
 
     def _make_ratio_toggle(self, value: str):
         def on_toggle(checked: bool) -> None:
-            if not checked:
-                return
-            self._config = replace(self._config, last_ratio=_RATIOS[value])
-            self._save_config()
+            ratios = self._selected_ratios()
+            self._apply_config(replace(self._config, last_ratios=ratios))
 
         return on_toggle
 
@@ -163,11 +167,15 @@ class MainWindow(QMainWindow):
         path = Path(text)
         return path if path.is_dir() else None
 
-    def _selected_ratio(self) -> CompressionRatio:
-        for value, button in self._ratio_buttons.items():
-            if button.isChecked():
-                return _RATIOS[value]
-        return CompressionRatio.X10
+    def _selected_ratios(self) -> list[int]:
+        return [
+            int(value)
+            for value, checkbox in self._ratio_checkboxes.items()
+            if checkbox.isChecked()
+        ]
+
+    def _selected_ratio_objects(self) -> list[CompressionRatio]:
+        return [_RATIOS[str(v)] for v in self._selected_ratios()]
 
     def _apply_config(self, config: AppConfig) -> None:
         """Persist a new config and notify the app-level secrets provider."""
@@ -192,8 +200,8 @@ class MainWindow(QMainWindow):
         self._paste_button.setEnabled(not running)
         self._browse.setEnabled(not running)
         self._settings.setEnabled(not running)
-        for button in self._ratio_buttons.values():
-            button.setEnabled(not running)
+        for checkbox in self._ratio_checkboxes.values():
+            checkbox.setEnabled(not running)
         self._cancel.setEnabled(running)
 
     # -- slots ---------------------------------------------------------------
@@ -214,9 +222,13 @@ class MainWindow(QMainWindow):
         if not self._config.active_provider_config().api_key.strip():
             self._log_line("ERROR — no API key configured. Open Settings.")
             return
+        ratios = self._selected_ratio_objects()
+        if not ratios:
+            self._log_line("ERROR — select at least one compression ratio.")
+            return
         self._set_running(True)
         self._progress.setValue(0)
-        self._controller.start_batch(folder, self._selected_ratio(), self._config)
+        self._controller.start_batch(folder, ratios, self._config)
 
     def _on_start_paste(self) -> None:
         folder = self._current_folder()
@@ -230,8 +242,12 @@ class MainWindow(QMainWindow):
         if not text.strip():
             self._log_line("ERROR — paste area is empty.")
             return
+        ratios = self._selected_ratio_objects()
+        if not ratios:
+            self._log_line("ERROR — select at least one compression ratio.")
+            return
         self._set_running(True)
-        self._controller.start_paste(folder, text, self._selected_ratio(), self._config)
+        self._controller.start_paste(folder, text, ratios, self._config)
 
     def _on_item_logged(self, outcome) -> None:
         status_word = {
@@ -240,7 +256,8 @@ class MainWindow(QMainWindow):
             BatchItemStatus.FAILED: "ERROR",
             BatchItemStatus.CANCELLED: "CANCELLED",
         }[outcome.status]
-        self._log_line(f"{outcome.source_name}: {status_word} — {outcome.message}")
+        ratio_tag = f" @{outcome.ratio}x" if outcome.ratio is not None else ""
+        self._log_line(f"{outcome.source_name}{ratio_tag}: {status_word} — {outcome.message}")
 
     def _on_progress(self, done: int, total: int) -> None:
         self._progress.setMaximum(max(1, total))
