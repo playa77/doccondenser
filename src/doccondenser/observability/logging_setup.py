@@ -44,7 +44,12 @@ def configure_logging(
 
     log_path = Path(os.environ.get("DOCCONDENSER_LOG_PATH", DefaultLogPath))
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(log_path.parent, 0o700)
+    try:
+        os.chmod(log_path.parent, 0o700)
+    except OSError:
+        # Best-effort only: the log holds no secrets (redaction filter),
+        # and DOCCONDENSER_LOG_PATH may point into a dir we don't own.
+        pass
 
     file_handler = RotatingFileHandler(
         log_path, maxBytes=2_000_000, backupCount=3, encoding="utf-8"

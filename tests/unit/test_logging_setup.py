@@ -1,6 +1,7 @@
 """Tests for SecretRedactionFilter and configure_logging."""
 
 import logging
+import os
 
 from doccondenser.observability.logging_setup import (
     SecretRedactionFilter,
@@ -65,3 +66,21 @@ class TestConfigureLogging:
         assert "hello log" in content
         assert "sk-test-abc123" not in content
         assert "[REDACTED]" in content
+
+    def test_survives_unchmoddable_log_dir(self, tmp_path, monkeypatch):
+        """Log dir chmod is best-effort: e.g. DOCCONDENSER_LOG_PATH in /tmp."""
+        monkeypatch.setenv("DOCCONDENSER_LOG_PATH", str(tmp_path / "app.log"))
+        real_chmod = os.chmod
+
+        def denying_chmod(path, mode, *args, **kwargs):
+            real_chmod(path, mode, *args, **kwargs)  # chmod succeeds
+            raise PermissionError(1, "Operation not permitted", str(path))
+
+        monkeypatch.setattr(
+            "doccondenser.observability.logging_setup.os.chmod", denying_chmod
+        )
+        logger = configure_logging(secrets_provider=lambda: [])
+        logger.warning("still logs")
+        for handler in logger.handlers:
+            handler.flush()
+        assert "still logs" in (tmp_path / "app.log").read_text()

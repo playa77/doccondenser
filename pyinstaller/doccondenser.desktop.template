@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DocCondenser
+GenericName=Document Condenser
+Comment=Condense documents and pasted text into Markdown summaries
+# Copy this file to ~/.local/share/applications/ and point Exec at the
+# extracted binary, e.g. Exec=/opt/doccondenser/DocCondenser
+Exec=__BINARY_PATH__
+Icon=utilities-terminal
+Terminal=false
+Categories=Office;TextTools;Utility;
+StartupNotify=true
