@@ -1,5 +1,6 @@
 """Tests for BatchWorker, PasteWorker, WorkerController (spec §8.11 + v2 multi-ratio)."""
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -331,7 +332,8 @@ class TestPasteWorker:
         results = []
         worker.succeeded.connect(lambda path, result: results.append(path))
         worker.run()
-        assert [Path(p).name for p in results] == ["2026-12-01-001.md", "2026-12-01-002.md"]
+        today = date.today().isoformat()  # paste paths use the real current date
+        assert [Path(p).name for p in results] == [f"{today}-001.md", f"{today}-002.md"]
         assert len(writer.written) == 2
 
     def test_failure_emits_failed(self, tmp_path, config):

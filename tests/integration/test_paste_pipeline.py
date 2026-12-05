@@ -1,5 +1,7 @@
 """End-to-end paste pipeline tests (spec §12.2, AC-06)."""
 
+from datetime import date
+
 import httpx
 import pytest
 import respx
@@ -51,11 +53,13 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
     controller.paste_succeeded.connect(lambda path, result: results.append(path))
     controller.paste_failed.connect(lambda msg: pytest.fail(f"paste failed: {msg}"))
 
+    today = date.today().isoformat()  # paste paths use the real current date
+
     controller.start_paste(
         docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: bool(results), timeout=30000)
-    first = docs / "2026-12-01-001.md"
+    first = docs / f"{today}-001.md"
     assert first.exists()
     assert "condensed paste words" in first.read_text("utf-8")
 
@@ -63,7 +67,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
         docs, "second pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: len(results) == 2, timeout=30000)
-    second = docs / "2026-12-01-002.md"
+    second = docs / f"{today}-002.md"
     assert second.exists()
     assert "condensed paste words" in second.read_text("utf-8")
 
@@ -72,4 +76,4 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
         docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
     )
     qtbot.wait_until(lambda: len(results) == 3, timeout=30000)
-    assert (docs / "2026-12-01-003.md").exists()
+    assert (docs / f"{today}-003.md").exists()

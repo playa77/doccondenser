@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
 )
 
 from doccondenser.config.store import ConfigStore
+from doccondenser.domain.errors import TranscriptFetchError
 from doccondenser.domain.models import (
     AppConfig,
     BatchItemStatus,
     CompressionRatio,
     SummaryResult,
 )
+from doccondenser.youtube.fetcher import video_id_from
 from doccondenser.ui.settings_dialog import SettingsDialog
 from doccondenser.workers.runner import WorkerController
 
@@ -123,6 +125,22 @@ class MainWindow(QMainWindow):
         paste_layout.addWidget(self._paste_button)
         layout.addWidget(paste_group, stretch=1)
 
+        youtube_group = QGroupBox("Summarize a YouTube video")
+        youtube_layout = QVBoxLayout(youtube_group)
+        youtube_row = QHBoxLayout()
+        self._youtube_url = QLineEdit()
+        self._youtube_url.setObjectName("youtube_url")
+        self._youtube_url.setPlaceholderText(
+            "https://youtube.com/watch?v=… or youtu.be/…"
+        )
+        self._youtube_url.setText(self._config.last_youtube_url)
+        self._youtube_button = QPushButton("Fetch & Summarize")
+        self._youtube_button.setObjectName("btn_youtube")
+        youtube_row.addWidget(self._youtube_url, stretch=1)
+        youtube_row.addWidget(self._youtube_button)
+        youtube_layout.addLayout(youtube_row)
+        layout.addWidget(youtube_group)
+
         self._progress = QProgressBar()
         self._progress.setObjectName("progress")
         layout.addWidget(self._progress)
@@ -137,6 +155,8 @@ class MainWindow(QMainWindow):
         self._cancel.clicked.connect(self._controller.cancel_active)
         self._settings.clicked.connect(self._on_open_settings)
         self._paste_button.clicked.connect(self._on_start_paste)
+        self._youtube_button.clicked.connect(self._on_start_youtube)
+        self._youtube_url.editingFinished.connect(self._on_youtube_url_changed)
 
         self._controller.item_logged.connect(self._on_item_logged)
         self._controller.progress.connect(self._on_progress)
@@ -147,6 +167,16 @@ class MainWindow(QMainWindow):
         self._controller.paste_cancelled.connect(
             lambda: self._log_line("CANCELLED — paste summarization aborted")
         )
+        self._controller.youtube_stage.connect(self._log_line)
+        self._controller.youtube_transcript_saved.connect(
+            self._on_youtube_transcript_saved
+        )
+        self._controller.youtube_succeeded.connect(self._on_youtube_succeeded)
+        self._controller.youtube_failed.connect(self._on_youtube_failed)
+        self._controller.youtube_cancelled.connect(
+            lambda: self._log_line("CANCELLED — YouTube fetch aborted")
+        )
+        self._controller.youtube_finished.connect(lambda: self._set_running(False))
 
         self._refresh_banner()
         self._set_running(False)
@@ -198,6 +228,8 @@ class MainWindow(QMainWindow):
     def _set_running(self, running: bool) -> None:
         self._start.setEnabled(not running)
         self._paste_button.setEnabled(not running)
+        self._youtube_url.setEnabled(not running)
+        self._youtube_button.setEnabled(not running)
         self._browse.setEnabled(not running)
         self._settings.setEnabled(not running)
         for checkbox in self._ratio_checkboxes.values():
@@ -286,6 +318,46 @@ class MainWindow(QMainWindow):
     def _on_paste_failed(self, message: str) -> None:
         self._log_line(f"ERROR — {message}")
         self._set_running(False)
+
+    def _on_start_youtube(self) -> None:
+        folder = self._current_folder()
+        if folder is None:
+            self._log_line("ERROR — select a valid folder first.")
+            return
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        url = self._youtube_url.text().strip()
+        try:
+            video_id_from(url)  # validate before any network work
+        except TranscriptFetchError as exc:
+            self._log_line(f"ERROR — {exc}")
+            return
+        ratios = self._selected_ratio_objects()
+        if not ratios:
+            self._log_line("ERROR — select at least one compression ratio.")
+            return
+        self._apply_config(replace(self._config, last_youtube_url=url))
+        self._set_running(True)
+        self._controller.start_youtube(folder, url, ratios, self._config)
+
+    def _on_youtube_url_changed(self) -> None:
+        url = self._youtube_url.text().strip()
+        if url != self._config.last_youtube_url:
+            self._apply_config(replace(self._config, last_youtube_url=url))
+
+    def _on_youtube_transcript_saved(self, path_str: str) -> None:
+        self._log_line(f"{Path(path_str).name}: transcript saved")
+
+    def _on_youtube_succeeded(self, path_str: str, result: SummaryResult) -> None:
+        name = Path(path_str).name
+        self._log_line(
+            f"{name}: OK — {result.actual_visible_words}w "
+            f"/ target {result.target_visible_words}w"
+        )
+
+    def _on_youtube_failed(self, message: str) -> None:
+        self._log_line(f"ERROR — {message}")
 
     def _on_open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)

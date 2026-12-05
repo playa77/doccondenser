@@ -1,6 +1,8 @@
 """Tests for MainWindow, SettingsDialog (spec §8.12) — offscreen."""
 
+import json
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from PySide6.QtCore import QObject
@@ -11,9 +13,12 @@ from doccondenser.text.word_counter import VisibleWordCounter
 from doccondenser.ui.main_window import MainWindow
 from doccondenser.ui.settings_dialog import SettingsDialog
 from doccondenser.workers.runner import WorkerController
+from doccondenser.youtube.fetcher import TranscriptResult
 
 from tests.unit.test_runner import FakeExtractor, FakeScanner, FakeSummarizer, FakeWriter
 from tests.unit.test_summarizer import make_config
+
+YT_URL = "https://youtu.be/dQw4w9WgXcQ"
 
 
 def widget(parent, name):
@@ -22,13 +27,14 @@ def widget(parent, name):
     return found
 
 
-def make_controller(folder, summarizer=None):
+def make_controller(folder, summarizer=None, youtube_fetcher=None):
     return WorkerController(
         scanner=FakeScanner(["a.txt"]),
         extractor=FakeExtractor(),
         word_counter=VisibleWordCounter(),
         summarizer=summarizer or FakeSummarizer(),
         writer=FakeWriter(),
+        youtube_fetcher=youtube_fetcher,
     )
 
 
@@ -57,13 +63,13 @@ def docs_folder(tmp_path):
 
 @pytest.fixture()
 def window_factory(tmp_path, config, qapp):
-    def make(cfg=None, last_folder=""):
+    def make(cfg=None, last_folder="", youtube_fetcher=None):
         use = cfg if cfg is not None else config
         if last_folder:
             use = replace(use, last_folder=last_folder)
         store = ConfigStore(tmp_path / "config.json")
         store.save(use)
-        controller = make_controller(tmp_path / "docs")
+        controller = make_controller(tmp_path / "docs", youtube_fetcher=youtube_fetcher)
         window = MainWindow(store, controller, use)
         window.show()
         return window
@@ -78,6 +84,7 @@ class TestMainWindowLayout:
             "folder_display", "btn_browse", "ratio_5", "ratio_10", "ratio_20",
             "btn_start", "btn_cancel", "btn_settings", "paste_area",
             "btn_paste", "progress", "log", "banner",
+            "youtube_url", "btn_youtube",
         ):
             widget(window, name)
         assert widget(window, "log").isReadOnly()
@@ -203,9 +210,76 @@ class TestMainWindowInteractions:
         window = window_factory(keyed, last_folder=str(docs_folder))
         widget(window, "paste_area").setPlainText("pasted content words " * 20)
         widget(window, "btn_paste").click()
+        today = date.today().isoformat()  # paste paths use the real current date
         qtbot.wait_until(
-            lambda: (docs_folder / "2026-12-01-001.md").exists(), timeout=10000
+            lambda: (docs_folder / f"{today}-001.md").exists(), timeout=10000
         )
+
+
+class TestYoutubeSourceMode:
+    def test_youtube_url_restored_from_config(self, window_factory, config):
+        window = window_factory(replace(config, last_youtube_url=YT_URL))
+        assert widget(window, "youtube_url").text() == YT_URL
+
+    def test_youtube_url_editing_finished_persists(self, window_factory, config, tmp_path):
+        window = window_factory(with_key(config))
+        field = widget(window, "youtube_url")
+        field.setText(YT_URL)
+        field.editingFinished.emit()  # focus-out / return-press path
+        saved = json.loads((tmp_path / "config.json").read_text())
+        assert saved["last_youtube_url"] == YT_URL
+
+    def test_youtube_invalid_url_logs_error(self, window_factory, config, docs_folder):
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "youtube_url").setText("garbage, not a url")
+        widget(window, "btn_youtube").click()
+        assert "could not find a video id" in widget(window, "log").toPlainText()
+
+    def test_youtube_start_persists_url_and_calls_controller(
+        self, window_factory, config, docs_folder, tmp_path, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_youtube(ctrl, folder, url, ratios, cfg):
+            calls.append((folder, url, list(ratios), cfg))
+
+        monkeypatch.setattr(WorkerController, "start_youtube", fake_start_youtube)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "youtube_url").setText(YT_URL)
+        widget(window, "btn_youtube").click()
+
+        assert len(calls) == 1
+        folder, url, ratios, cfg = calls[0]
+        assert folder == docs_folder
+        assert url == YT_URL
+        assert [r.value for r in ratios] == [10]  # default last_ratios
+        saved = json.loads((tmp_path / "config.json").read_text())
+        assert saved["last_youtube_url"] == YT_URL
+
+    def test_youtube_disabled_while_running(
+        self, window_factory, config, docs_folder, qtbot
+    ):
+        import time
+
+        def slow_fetcher(*args, **kwargs):
+            time.sleep(0.3)
+            return TranscriptResult(
+                video_id="dQw4w9WgXcQ",
+                title="YT Video",
+                text="some words\n",
+                language_code="en",
+                generated=False,
+            )
+
+        window = window_factory(
+            with_key(config), last_folder=str(docs_folder), youtube_fetcher=slow_fetcher
+        )
+        widget(window, "youtube_url").setText(YT_URL)
+        widget(window, "btn_youtube").click()
+        assert not widget(window, "btn_youtube").isEnabled()
+        assert not widget(window, "youtube_url").isEnabled()
+        assert widget(window, "btn_cancel").isEnabled()
+        qtbot.wait_until(lambda: widget(window, "btn_youtube").isEnabled(), timeout=10000)
 
 
 class TestSettingsDialog:

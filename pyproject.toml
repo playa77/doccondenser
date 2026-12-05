@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doccondenser"
-version = "1.0.0"
+version = "1.1.0"
 description = "Condense local documents and pasted text into Markdown summaries via an OpenAI-compatible LLM API."
 requires-python = ">=3.12,<3.14"
 license = { text = "Proprietary" }
@@ -17,6 +17,7 @@ dependencies = [
     "pypdf>=5.0,<6.0",
     "python-docx>=1.1,<2.0",
     "striprtf>=0.0.26,<0.1",
+    "youtube-transcript-api>=1.2,<2",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,7 @@ dev = [
     "pyinstaller>=6.10,<7.0",
     "ruff>=0.6,<0.9",
     "mypy>=1.11,<2.0",
+    "types-requests>=2.32,<3",
 ]
 
 [tool.setuptools.packages.find]

@@ -13,6 +13,7 @@ hiddenimports = (
     + collect_submodules("docx")
     + collect_submodules("pypdf")
     + collect_submodules("markdown_it")
+    + collect_submodules("youtube_transcript_api")
     + ["doccondenser.main"]
 )
 

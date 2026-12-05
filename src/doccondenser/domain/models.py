@@ -37,6 +37,9 @@ class AppConfig:
     context_window_tokens: int
     request_timeout_sec: int
     providers: dict[ProviderId, ProviderConfig]
+    # Persisted across restarts (v2 persistence): the last YouTube URL used
+    # by the transcript source mode. Additive field; older files load with "".
+    last_youtube_url: str = ""
 
     def active_provider_config(self) -> ProviderConfig:
         return self.providers[self.active_provider]

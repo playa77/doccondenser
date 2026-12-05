@@ -28,6 +28,8 @@ from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
 from doccondenser.files.writer import OutputWriter
 from doccondenser.text.word_counter import VisibleWordCounter
+from doccondenser.youtube.fetcher import fetch_transcript
+from doccondenser.youtube.worker import YouTubeWorker
 
 
 class BatchWorker(QThread):
@@ -296,6 +298,12 @@ class WorkerController(QObject):
     paste_succeeded = Signal(str, SummaryResult)
     paste_failed = Signal(str)
     paste_cancelled = Signal()
+    youtube_stage = Signal(str)
+    youtube_transcript_saved = Signal(str)
+    youtube_succeeded = Signal(str, SummaryResult)
+    youtube_failed = Signal(str)
+    youtube_cancelled = Signal()
+    youtube_finished = Signal()  # re-broadcast of the worker thread finishing
 
     def __init__(
         self,
@@ -305,6 +313,7 @@ class WorkerController(QObject):
         summarizer,
         writer: OutputWriter,
         config_store: ConfigStore | None = None,
+        youtube_fetcher=None,
     ) -> None:
         super().__init__()
         self._scanner = scanner
@@ -313,11 +322,16 @@ class WorkerController(QObject):
         self._summarizer = summarizer
         self._writer = writer
         self._config_store = config_store
+        self._youtube_fetcher = youtube_fetcher or fetch_transcript
         self._worker: QThread | None = None
 
     def is_running(self) -> bool:
         worker = self._worker
-        return worker is not None and isinstance(worker, (BatchWorker, PasteWorker)) and worker.isRunning()
+        return (
+            worker is not None
+            and isinstance(worker, (BatchWorker, PasteWorker, YouTubeWorker))
+            and worker.isRunning()
+        )
 
     def start_batch(
         self, folder: Path, ratios: list[CompressionRatio], config: AppConfig
@@ -355,12 +369,31 @@ class WorkerController(QObject):
         worker.start()
         return worker
 
+    def start_youtube(
+        self, folder: Path, url: str, ratios: list[CompressionRatio], config: AppConfig
+    ) -> YouTubeWorker:
+        if self.is_running():
+            raise RuntimeError("A worker is already active; cancel it first.")
+        worker = YouTubeWorker(
+            folder=folder,
+            url=url,
+            ratios=list(ratios),
+            config=config,
+            word_counter=self._word_counter,
+            summarizer=self._summarizer,
+            writer=self._writer,
+            fetcher=self._youtube_fetcher,
+        )
+        self._track(worker)
+        worker.start()
+        return worker
+
     def cancel_active(self) -> None:
         worker = self._worker
-        if isinstance(worker, (BatchWorker, PasteWorker)):
+        if isinstance(worker, (BatchWorker, PasteWorker, YouTubeWorker)):
             worker.request_cancel()
 
-    def _track(self, worker: BatchWorker | PasteWorker) -> None:
+    def _track(self, worker: BatchWorker | PasteWorker | YouTubeWorker) -> None:
         self._worker = worker
         if isinstance(worker, BatchWorker):
             worker.progress.connect(self.progress)
@@ -368,10 +401,18 @@ class WorkerController(QObject):
             worker.finished_batch.connect(self.finished_batch)
             worker.fatal_error.connect(self.fatal_error)
             worker.finished.connect(self._clear)
-        else:
+        elif isinstance(worker, PasteWorker):
             worker.succeeded.connect(self.paste_succeeded)
             worker.failed.connect(self.paste_failed)
             worker.cancelled.connect(self.paste_cancelled)
+            worker.finished.connect(self._clear)
+        else:
+            worker.stage.connect(self.youtube_stage)
+            worker.transcript_saved.connect(self.youtube_transcript_saved)
+            worker.succeeded.connect(self.youtube_succeeded)
+            worker.failed.connect(self.youtube_failed)
+            worker.cancelled.connect(self.youtube_cancelled)
+            worker.finished.connect(self.youtube_finished)
             worker.finished.connect(self._clear)
 
     def _clear(self) -> None:
