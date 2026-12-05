@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doccondenser"
-version = "1.0.0"
+version = "1.1.0"
 description = "Condense local documents and pasted text into Markdown summaries via an OpenAI-compatible LLM API."
 requires-python = ">=3.12,<3.14"
 license = { text = "Proprietary" }
