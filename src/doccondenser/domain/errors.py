@@ -39,3 +39,7 @@ class CancelledError(DocCondenserError):
 
 class OutputWriteError(DocCondenserError):
     """Failed to write the summary ``.md`` file."""
+
+
+class TranscriptFetchError(DocCondenserError):
+    """Failed to fetch a YouTube transcript (disabled captions, throttle, …)."""

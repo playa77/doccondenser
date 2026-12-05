@@ -324,6 +324,50 @@ class TestModelIdValidation:
             store.validate(bad)
 
 
+class TestLastYoutubeUrl:
+    """YouTube source mode persists the last URL; older files load unchanged."""
+
+    def test_load_ignores_missing_last_youtube_url(self, tmp_path):
+        """A v2 file written before this feature must load with the default."""
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({
+            "schema_version": 2,
+            "active_provider": "openrouter",
+            "model_id": "z-ai/glm-5.3-flash",
+            "last_folder": "/mnt/books",
+            "last_ratios": [10],
+            "ratio_tolerance_pct": 15,
+            "max_ratio_retries": 2,
+            "context_window_tokens": 32000,
+            "request_timeout_sec": 120,
+            "providers": {
+                "openrouter": {"label": "OpenRouter", "base_url": OPENROUTER_URL, "api_key": ""},
+                "opencode_go": {"label": "OpenCode Go", "base_url": GO_URL, "api_key": ""},
+            },
+        }))
+        config = ConfigStore(path).load()
+        assert config.last_youtube_url == ""
+
+    def test_roundtrip_persists_last_youtube_url(self, tmp_path):
+        from dataclasses import replace
+
+        store = make_store(tmp_path)
+        config = store.load()
+        store.save(replace(config, last_youtube_url="https://youtu.be/dQw4w9WgXcQ"))
+        reloaded = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded.last_youtube_url == "https://youtu.be/dQw4w9WgXcQ"
+
+    def test_non_string_last_youtube_url_rejected(self, tmp_path):
+        store = make_store(tmp_path)
+        store.load()
+        path = tmp_path / "config.json"
+        raw = json.loads(path.read_text())
+        raw["last_youtube_url"] = 42
+        path.write_text(json.dumps(raw))
+        with pytest.raises(ConfigError):
+            ConfigStore(path).load()
+
+
 class TestLegacyMigration:
     """Config files written by older versions must load and self-correct."""
 

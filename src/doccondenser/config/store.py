@@ -102,6 +102,7 @@ class ConfigStore:
             context_window_tokens=32000,
             request_timeout_sec=120,
             providers={pid: _default_provider(pid) for pid in _PROVIDER_IDS},
+            last_youtube_url="",
         )
 
     def load(self) -> AppConfig:
@@ -162,6 +163,7 @@ class ConfigStore:
             "max_ratio_retries": config.max_ratio_retries,
             "context_window_tokens": config.context_window_tokens,
             "request_timeout_sec": config.request_timeout_sec,
+            "last_youtube_url": config.last_youtube_url,
             "providers": providers_json,
         }
 
@@ -209,6 +211,11 @@ class ConfigStore:
         legacy_model_id = raw.get("model_id")
         if not isinstance(last_folder, str):
             raise ConfigError("last_folder must be a string.")
+        # v2 additive field: files written before the YouTube source mode
+        # carry no last_youtube_url key and load with the empty default.
+        last_youtube_url = raw.get("last_youtube_url", "")
+        if not isinstance(last_youtube_url, str):
+            raise ConfigError("last_youtube_url must be a string.")
         if not isinstance(providers_raw, dict):
             raise ConfigError("providers must be a JSON object.")
 
@@ -254,6 +261,7 @@ class ConfigStore:
             context_window_tokens=extra["context_window_tokens"],
             request_timeout_sec=extra["request_timeout_sec"],
             providers=providers,
+            last_youtube_url=last_youtube_url,
         )
 
     @staticmethod
