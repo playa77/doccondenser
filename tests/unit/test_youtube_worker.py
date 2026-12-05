@@ -147,7 +147,6 @@ class TestYouTubeWorker:
         worker = make_worker(
             tmp_path, config, lambda *a, **k: make_result(title=""), writer=writer
         )
-        rec = RecordingWorker(worker)
         worker.run()
 
         names = {Path(p).name for p in writer.written}

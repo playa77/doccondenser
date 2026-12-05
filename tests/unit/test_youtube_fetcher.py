@@ -7,7 +7,6 @@ sleeps are no-ops. Politeness constants are pinned against yttget.py.
 import io
 import json
 import threading
-from pathlib import Path
 
 import pytest
 from youtube_transcript_api import NoTranscriptFound, RequestBlocked

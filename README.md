@@ -20,6 +20,12 @@ headers (session header + identifying User-Agent for Go).
 - **Large documents** — map-reduce chunking when input exceeds the configured
   context budget.
 - **Paste mode** — summarize pasted text into `YYYY-MM-DD-NNN.md` files.
+- **YouTube mode** — paste a video URL, the app fetches the transcript
+  (netizen etiquette shared with the `yttget` CLI: browser User-Agent, two
+  lightweight requests per run, ≥2s politeness gap via a shared
+  `~/.cache/yttget/last-request` stamp, bounded 10s/30s backoff — never a
+  retry loop), saves `<title>.txt` in the chosen folder (reusing an existing
+  one instead of re-fetching), and summarizes it at every selected ratio.
 - **Cancel** — cooperative cancel between files and inside HTTP backoff.
 - **Secrets** — API keys live in `~/.config/doccondenser/config.json` with
   `0600` permissions (dir `0700`), redacted from logs.
@@ -73,6 +79,7 @@ src/doccondenser/
 ├── llm/client.py           # per-provider chat-completions client
 ├── engine/summarizer.py    # chunking + ratio loop
 ├── workers/runner.py       # sequential QThread workers
+├── youtube/                # transcript fetcher (port of yttget.py) + worker
 └── ui/                     # MainWindow, SettingsDialog
 ```
 
