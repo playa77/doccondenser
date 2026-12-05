@@ -1,6 +1,7 @@
 """Tests for MainWindow, SettingsDialog (spec §8.12) — offscreen."""
 
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from PySide6.QtCore import QObject
@@ -203,8 +204,9 @@ class TestMainWindowInteractions:
         window = window_factory(keyed, last_folder=str(docs_folder))
         widget(window, "paste_area").setPlainText("pasted content words " * 20)
         widget(window, "btn_paste").click()
+        today = date.today().isoformat()  # paste paths use the real current date
         qtbot.wait_until(
-            lambda: (docs_folder / "2026-12-01-001.md").exists(), timeout=10000
+            lambda: (docs_folder / f"{today}-001.md").exists(), timeout=10000
         )
 
 
