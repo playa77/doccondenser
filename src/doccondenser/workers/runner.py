@@ -303,6 +303,7 @@ class WorkerController(QObject):
     youtube_succeeded = Signal(str, SummaryResult)
     youtube_failed = Signal(str)
     youtube_cancelled = Signal()
+    youtube_finished = Signal()  # re-broadcast of the worker thread finishing
 
     def __init__(
         self,
@@ -411,6 +412,7 @@ class WorkerController(QObject):
             worker.succeeded.connect(self.youtube_succeeded)
             worker.failed.connect(self.youtube_failed)
             worker.cancelled.connect(self.youtube_cancelled)
+            worker.finished.connect(self.youtube_finished)
             worker.finished.connect(self._clear)
 
     def _clear(self) -> None:

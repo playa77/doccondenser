@@ -15,6 +15,7 @@ from doccondenser.observability.logging_setup import configure_logging
 from doccondenser.text.word_counter import VisibleWordCounter
 from doccondenser.ui.main_window import MainWindow
 from doccondenser.workers.runner import WorkerController
+from doccondenser.youtube.fetcher import fetch_transcript
 
 
 class SecretRegistry:
@@ -68,6 +69,7 @@ def run_application(argv: list[str]) -> int:
         summarizer=SummarizationEngine(OpenAICompatClient(), word_counter),
         writer=OutputWriter(),
         config_store=store,
+        youtube_fetcher=fetch_transcript,
     )
     window = MainWindow(store, controller, config, on_config_changed=registry.update)
     window.show()
