@@ -17,6 +17,7 @@ from doccondenser.domain.models import (
     LengthTarget,
 )
 from doccondenser.engine.transformer import TransformEngine
+from doccondenser.engine.suggest import SuggestEngine
 from doccondenser.sources.adapters import PasteSource, UrlSource, YouTubeSource
 from doccondenser.sources.policies import DailyPolicy, StemPolicy
 from doccondenser.web.fetcher import fetch_page
@@ -25,6 +26,7 @@ from doccondenser.workers.source_runner import (
     PlannedSource,
     SourceRunWorker,
 )
+from doccondenser.workers.suggest_worker import SuggestWorker
 from doccondenser.workers.transform_worker import TextTransformWorker
 from doccondenser.youtube.fetcher import fetch_transcript
 
@@ -40,6 +42,9 @@ class WorkerController(QObject):
     transform_succeeded = Signal(object)  # TransformResult
     transform_failed = Signal(str)
     transform_cancelled = Signal()
+    suggest_succeeded = Signal(list)
+    suggest_failed = Signal(str)
+    suggest_cancelled = Signal()
 
     def __init__(
         self,
@@ -52,6 +57,7 @@ class WorkerController(QObject):
         youtube_fetcher=None,
         web_fetcher=None,
         transformer: TransformEngine | None = None,
+        suggester: SuggestEngine | None = None,
     ) -> None:
         super().__init__()
         self._scanner = scanner
@@ -63,6 +69,7 @@ class WorkerController(QObject):
         self._youtube_fetcher = youtube_fetcher or fetch_transcript
         self._web_fetcher = web_fetcher or fetch_page
         self._transformer = transformer
+        self._suggester = suggester
         self._worker: QThread | None = None
 
     def is_running(self) -> bool:
@@ -194,6 +201,20 @@ class WorkerController(QObject):
         worker.succeeded.connect(self.transform_succeeded)
         worker.failed.connect(self.transform_failed)
         worker.cancelled.connect(self.transform_cancelled)
+        worker.finished.connect(self._clear)
+        worker.start()
+        return worker
+
+    def start_suggest(self, text: str, config: AppConfig) -> SuggestWorker:
+        """Propose research topics for one source (cheap, in-app)."""
+        self._ensure_idle()
+        if self._suggester is None:
+            raise RuntimeError("No suggestion engine configured.")
+        worker = SuggestWorker(text, config, self._suggester)
+        self._worker = worker
+        worker.succeeded.connect(self.suggest_succeeded)
+        worker.failed.connect(self.suggest_failed)
+        worker.cancelled.connect(self.suggest_cancelled)
         worker.finished.connect(self._clear)
         worker.start()
         return worker

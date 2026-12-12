@@ -7,6 +7,7 @@ from doccondenser.config.store import ConfigStore
 from doccondenser.domain.errors import ConfigError
 from doccondenser.domain.models import AppConfig
 from doccondenser.engine.summarizer import SummarizationEngine
+from doccondenser.engine.suggest import SuggestEngine
 from doccondenser.engine.transformer import TransformEngine
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
@@ -74,6 +75,7 @@ def run_application(argv: list[str]) -> int:
         config_store=store,
         youtube_fetcher=fetch_transcript,
         transformer=TransformEngine(OpenAICompatClient(), word_counter),
+        suggester=SuggestEngine(OpenAICompatClient()),
     )
     window = MainWindow(store, controller, config, on_config_changed=registry.update)
     window.show()
