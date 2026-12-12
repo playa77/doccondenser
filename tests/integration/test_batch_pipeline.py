@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from doccondenser.domain.models import BatchItemStatus, CompressionRatio
+from doccondenser.domain.models import BatchItemStatus, LengthTarget
 from doccondenser.engine.summarizer import SummarizationEngine
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
@@ -108,7 +108,7 @@ def test_batch_summarizes_all_formats_and_ignores_rest(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, [CompressionRatio.X10], config)
+    controller.start_batch(docs, [LengthTarget.from_ratio(10)], config)
     qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=30000)
 
     for stem in ("notes", "essay", "page", "report", "letter", "agenda", "memo", "novel", "story"):
@@ -142,7 +142,7 @@ def test_multi_ratio_batch_writes_every_selected_ratio(qtbot, tmp_path, config):
     recorder = controller_recorder(controller)
     controller.start_batch(
         docs,
-        [CompressionRatio.X5, CompressionRatio.X10, CompressionRatio.X20],
+        [LengthTarget.from_ratio(5), LengthTarget.from_ratio(10), LengthTarget.from_ratio(20)],
         config,
     )
     qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=60000)
@@ -159,7 +159,7 @@ def test_multi_ratio_batch_writes_every_selected_ratio(qtbot, tmp_path, config):
     second = controller_recorder(controller)
     controller.start_batch(
         docs,
-        [CompressionRatio.X5, CompressionRatio.X10, CompressionRatio.X20],
+        [LengthTarget.from_ratio(5), LengthTarget.from_ratio(10), LengthTarget.from_ratio(20)],
         config,
     )
     qtbot.wait_until(lambda: bool(second["summaries"]), timeout=60000)
@@ -177,12 +177,12 @@ def test_batch_idempotent_second_run_skips_everything(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     first = controller_recorder(controller)
-    controller.start_batch(docs, [CompressionRatio.X10], config)
+    controller.start_batch(docs, [LengthTarget.from_ratio(10)], config)
     qtbot.wait_until(lambda: bool(first["summaries"]), timeout=30000)
     assert first["summaries"][0].succeeded == 2
 
     second = controller_recorder(controller)
-    controller.start_batch(docs, [CompressionRatio.X10], config)
+    controller.start_batch(docs, [LengthTarget.from_ratio(10)], config)
     qtbot.wait_until(lambda: bool(second["summaries"]), timeout=30000)
 
     summary = second["summaries"][0]
@@ -204,7 +204,7 @@ def test_stem_collision_skips_second_format(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, [CompressionRatio.X10], config)
+    controller.start_batch(docs, [LengthTarget.from_ratio(10)], config)
     qtbot.wait_until(lambda: bool(recorder["summaries"]), timeout=30000)
 
     # book.epub sorts before book.pdf; exactly one book.10x.md may exist.
@@ -243,7 +243,7 @@ def test_cancel_mid_batch_preserves_written_summaries(qtbot, tmp_path, config):
 
     controller, _ = real_controller(config)
     recorder = controller_recorder(controller)
-    controller.start_batch(docs, [CompressionRatio.X10], config)
+    controller.start_batch(docs, [LengthTarget.from_ratio(10)], config)
 
     qtbot.wait_until(second_request_seen.is_set, timeout=15000)
     assert (docs / "aa.10x.md").exists()  # file 1 fully written before cancel

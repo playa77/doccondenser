@@ -16,7 +16,6 @@ from PySide6.QtCore import QThread, Signal
 from doccondenser.domain.errors import CancelledError, DocCondenserError
 from doccondenser.domain.models import (
     AppConfig,
-    CompressionRatio,
     LengthTarget,
     SummaryResult,
 )
@@ -39,7 +38,7 @@ class YouTubeWorker(QThread):
         self,
         folder: Path,
         url: str,
-        ratios: list[CompressionRatio],
+        targets: list[LengthTarget],
         config: AppConfig,
         word_counter: VisibleWordCounter,
         summarizer,
@@ -49,7 +48,7 @@ class YouTubeWorker(QThread):
         super().__init__()
         self._folder = Path(folder)
         self._url = url
-        self._ratios = list(ratios)
+        self._targets = list(targets)
         self._config = config
         self._word_counter = word_counter
         self._summarizer = summarizer
@@ -112,21 +111,21 @@ class YouTubeWorker(QThread):
             )
 
         source_words = self._word_counter.count_plain_words(result.text)
-        for ratio in self._ratios:
+        for target in self._targets:
             if self._cancel.is_set():
                 raise CancelledError("Cancelled before write.")
-            self.stage.emit(f"Summarizing at {ratio.value}x…")
+            self.stage.emit(f"Summarizing at {target.tag}…")
             try:
                 summary = self._summarizer.summarize(
                     result.text,
                     source_words,
-                    LengthTarget.from_ratio(ratio.value),
+                    target,
                     self._config,
                     self._cancel,
                 )
                 if self._cancel.is_set():
                     raise CancelledError("Cancelled before write.")
-                target_path = self._folder / f"{stem}.{ratio.value}x.md"
+                target_path = self._folder / f"{stem}.{target.tag}.md"
                 self._writer.write_markdown(target_path, summary.markdown_content)
             except CancelledError:
                 raise

@@ -142,7 +142,7 @@ class BatchItemOutcome:
     actual_visible_words: int | None
     target_visible_words: int | None
     within_tolerance: bool | None
-    ratio: int | None = None
+    tag: str | None = None
 
 
 @dataclass(frozen=True)

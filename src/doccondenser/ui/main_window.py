@@ -24,17 +24,17 @@ from doccondenser.domain.errors import TranscriptFetchError
 from doccondenser.domain.models import (
     AppConfig,
     BatchItemStatus,
-    CompressionRatio,
+    LengthTarget,
     SummaryResult,
 )
 from doccondenser.youtube.fetcher import video_id_from
 from doccondenser.ui.settings_dialog import SettingsDialog
 from doccondenser.workers.runner import WorkerController
 
-_RATIOS: dict[str, CompressionRatio] = {
-    "5": CompressionRatio.X5,
-    "10": CompressionRatio.X10,
-    "20": CompressionRatio.X20,
+_RATIOS: dict[str, LengthTarget] = {
+    "5": LengthTarget.from_ratio(5),
+    "10": LengthTarget.from_ratio(10),
+    "20": LengthTarget.from_ratio(20),
 }
 
 
@@ -204,7 +204,7 @@ class MainWindow(QMainWindow):
             if checkbox.isChecked()
         ]
 
-    def _selected_ratio_objects(self) -> list[CompressionRatio]:
+    def _selected_targets(self) -> list[LengthTarget]:
         return [_RATIOS[str(v)] for v in self._selected_ratios()]
 
     def _apply_config(self, config: AppConfig) -> None:
@@ -254,13 +254,13 @@ class MainWindow(QMainWindow):
         if not self._config.active_provider_config().api_key.strip():
             self._log_line("ERROR — no API key configured. Open Settings.")
             return
-        ratios = self._selected_ratio_objects()
-        if not ratios:
+        targets = self._selected_targets()
+        if not targets:
             self._log_line("ERROR — select at least one compression ratio.")
             return
         self._set_running(True)
         self._progress.setValue(0)
-        self._controller.start_batch(folder, ratios, self._config)
+        self._controller.start_batch(folder, targets, self._config)
 
     def _on_start_paste(self) -> None:
         folder = self._current_folder()
@@ -274,12 +274,12 @@ class MainWindow(QMainWindow):
         if not text.strip():
             self._log_line("ERROR — paste area is empty.")
             return
-        ratios = self._selected_ratio_objects()
-        if not ratios:
+        targets = self._selected_targets()
+        if not targets:
             self._log_line("ERROR — select at least one compression ratio.")
             return
         self._set_running(True)
-        self._controller.start_paste(folder, text, ratios, self._config)
+        self._controller.start_paste(folder, text, targets, self._config)
 
     def _on_item_logged(self, outcome) -> None:
         status_word = {
@@ -288,8 +288,8 @@ class MainWindow(QMainWindow):
             BatchItemStatus.FAILED: "ERROR",
             BatchItemStatus.CANCELLED: "CANCELLED",
         }[outcome.status]
-        ratio_tag = f" @{outcome.ratio}x" if outcome.ratio is not None else ""
-        self._log_line(f"{outcome.source_name}{ratio_tag}: {status_word} — {outcome.message}")
+        tag_suffix = f" @{outcome.tag}" if outcome.tag else ""
+        self._log_line(f"{outcome.source_name}{tag_suffix}: {status_word} — {outcome.message}")
 
     def _on_progress(self, done: int, total: int) -> None:
         self._progress.setMaximum(max(1, total))
@@ -333,13 +333,13 @@ class MainWindow(QMainWindow):
         except TranscriptFetchError as exc:
             self._log_line(f"ERROR — {exc}")
             return
-        ratios = self._selected_ratio_objects()
-        if not ratios:
+        targets = self._selected_targets()
+        if not targets:
             self._log_line("ERROR — select at least one compression ratio.")
             return
         self._apply_config(replace(self._config, last_youtube_url=url))
         self._set_running(True)
-        self._controller.start_youtube(folder, url, ratios, self._config)
+        self._controller.start_youtube(folder, url, targets, self._config)
 
     def _on_youtube_url_changed(self) -> None:
         url = self._youtube_url.text().strip()

@@ -13,7 +13,6 @@ from doccondenser.domain.errors import (
 )
 from doccondenser.domain.models import (
     BatchItemStatus,
-    CompressionRatio,
     ExtractionResult,
     LengthTarget,
     ScanResult,
@@ -113,10 +112,10 @@ class RecordingBatch:
         worker.fatal_error.connect(self.fatal.append)
 
 
-def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None, writer=None, ratios=None):
+def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None, writer=None, targets=None):
     return BatchWorker(
         folder=tmp_path,
-        ratios=ratios if ratios is not None else [CompressionRatio.X10],
+        targets=targets if targets is not None else [LengthTarget.from_ratio(10)],
         config=config,
         scanner=scanner or FakeScanner(["a.txt"]),
         extractor=extractor or FakeExtractor(),
@@ -147,7 +146,7 @@ class TestBatchWorker:
             BatchItemStatus.SUCCEEDED,
             BatchItemStatus.SUCCEEDED,
         ]
-        assert rec.outcomes[1].ratio == 10
+        assert rec.outcomes[1].tag == "10x"
         assert rec.progress[-1] == (2, 2)
 
     def test_multi_ratio_summarizes_each_selected_ratio(self, tmp_path, config):
@@ -159,15 +158,15 @@ class TestBatchWorker:
             tmp_path, config,
             scanner=FakeScanner(["a.txt"]),
             summarizer=summarizer,
-            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
         )
         rec = RecordingBatch(worker)
         worker.run()
 
-        statuses = [(o.source_name, o.ratio, o.status) for o in rec.outcomes]
+        statuses = [(o.source_name, o.tag, o.status) for o in rec.outcomes]
         assert statuses == [
-            ("a.txt", 5, BatchItemStatus.SUCCEEDED),
-            ("a.txt", 10, BatchItemStatus.SUCCEEDED),
+            ("a.txt", "5x", BatchItemStatus.SUCCEEDED),
+            ("a.txt", "10x", BatchItemStatus.SUCCEEDED),
         ]
         assert (tmp_path / "a.5x.md").exists()
         assert (tmp_path / "a.10x.md").exists()
@@ -181,15 +180,15 @@ class TestBatchWorker:
         worker = make_batch_worker(
             tmp_path, config,
             scanner=FakeScanner(["a.txt"]),
-            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
         )
         rec = RecordingBatch(worker)
         worker.run()
 
-        statuses = [(o.source_name, o.ratio, o.status) for o in rec.outcomes]
+        statuses = [(o.source_name, o.tag, o.status) for o in rec.outcomes]
         assert statuses == [
-            ("a.txt", 5, BatchItemStatus.SKIPPED),
-            ("a.txt", 10, BatchItemStatus.SUCCEEDED),
+            ("a.txt", "5x", BatchItemStatus.SKIPPED),
+            ("a.txt", "10x", BatchItemStatus.SUCCEEDED),
         ]
         assert (tmp_path / "a.10x.md").exists()
 
@@ -324,7 +323,7 @@ class TestPasteWorker:
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="some pasted words",
-            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
@@ -341,7 +340,7 @@ class TestPasteWorker:
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="words",
-            ratios=[CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(10)],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(per_name={"default": LlmApiError("boom")}),
@@ -356,7 +355,7 @@ class TestPasteWorker:
         worker = PasteWorker(
             folder=tmp_path,
             pasted_text="words",
-            ratios=[CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(10)],
             config=config,
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
@@ -379,10 +378,10 @@ class TestWorkerController:
             writer=FakeWriter(),
         )
         assert not controller.is_running()
-        worker = controller.start_batch(tmp_path, [CompressionRatio.X10], config)
+        worker = controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
         assert controller.is_running()
         with pytest.raises(RuntimeError):
-            controller.start_batch(tmp_path, [CompressionRatio.X10], config)
+            controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)
         assert worker.isFinished()
 
@@ -401,6 +400,6 @@ class TestWorkerController:
             summarizer=SlowSummarizer(),
             writer=FakeWriter(),
         )
-        controller.start_batch(tmp_path, [CompressionRatio.X10], config)
+        controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
         controller.cancel_active()
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from doccondenser.domain.errors import CancelledError, LlmApiError, TranscriptFetchError
-from doccondenser.domain.models import CompressionRatio, SummaryResult
+from doccondenser.domain.models import LengthTarget, SummaryResult
 from doccondenser.text.word_counter import VisibleWordCounter
 from doccondenser.workers.runner import WorkerController
 from doccondenser.youtube.fetcher import TranscriptResult
@@ -48,26 +48,26 @@ class RecordingWorker:
 
 
 class RatioAwareSummarizer:
-    """Fails only at selected ratios; the rest succeed."""
+    """Fails only at selected targets; the rest succeed."""
 
-    def __init__(self, fail_ratios=()):
-        self.fail_ratios = set(fail_ratios)
+    def __init__(self, fail_tags=()):
+        self.fail_tags = set(fail_tags)
 
-    def summarize(self, text, source_words, ratio, config, cancel_event):
-        if ratio.value in self.fail_ratios:
-            raise LlmApiError(f"boom at {ratio.value}x")
+    def summarize(self, text, source_words, target, config, cancel_event):
+        if target.tag in self.fail_tags:
+            raise LlmApiError(f"boom at {target.tag}")
         return SummaryResult(
             "# Summary", source_words, source_words // 10, source_words // 10, 1, True, 1
         )
 
 
 def make_worker(
-    tmp_path, config, fetcher, summarizer=None, writer=None, ratios=None
+    tmp_path, config, fetcher, summarizer=None, writer=None, targets=None
 ):
     return YouTubeWorker(
         folder=tmp_path,
         url=f"https://youtu.be/{VID}",
-        ratios=ratios if ratios is not None else [CompressionRatio.X5],
+        targets=targets if targets is not None else [LengthTarget.from_ratio(5)],
         config=config,
         word_counter=VisibleWordCounter(),
         summarizer=summarizer or FakeSummarizer(),
@@ -96,7 +96,7 @@ class TestYouTubeWorker:
             config,
             lambda *a, **k: make_result(),
             writer=writer,
-            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
         )
         rec = RecordingWorker(worker)
         worker.run()
@@ -171,9 +171,9 @@ class TestYouTubeWorker:
             tmp_path,
             config,
             lambda *a, **k: make_result(),
-            summarizer=RatioAwareSummarizer(fail_ratios={5}),
+            summarizer=RatioAwareSummarizer(fail_tags={"5x"}),
             writer=writer,
-            ratios=[CompressionRatio.X5, CompressionRatio.X10],
+            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
         )
         rec = RecordingWorker(worker)
         worker.run()
@@ -212,7 +212,7 @@ class TestControllerWiring:
 
         assert not controller.is_running()
         worker = controller.start_youtube(
-            tmp_path, f"https://youtu.be/{VID}", [CompressionRatio.X5], config
+            tmp_path, f"https://youtu.be/{VID}", [LengthTarget.from_ratio(5)], config
         )
         assert controller.is_running()
         qtbot.wait_until(lambda: not controller.is_running(), timeout=10000)
@@ -225,11 +225,11 @@ class TestControllerWiring:
 
     def test_start_youtube_rejected_while_batch_active(self, tmp_path, config, qtbot):
         controller = self.make_controller(youtube_fetcher=None)  # must not be reached
-        controller.start_batch(tmp_path, [CompressionRatio.X10], config)
+        controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
         assert controller.is_running()
         with pytest.raises(RuntimeError, match="already active"):
             controller.start_youtube(
-                tmp_path, f"https://youtu.be/{VID}", [CompressionRatio.X5], config
+                tmp_path, f"https://youtu.be/{VID}", [LengthTarget.from_ratio(5)], config
             )
         qtbot.wait_until(lambda: not controller.is_running(), timeout=10000)
 
@@ -244,7 +244,7 @@ class TestControllerWiring:
         cancelled = []
         controller.youtube_cancelled.connect(lambda: cancelled.append(True))
         controller.start_youtube(
-            tmp_path, f"https://youtu.be/{VID}", [CompressionRatio.X5], config
+            tmp_path, f"https://youtu.be/{VID}", [LengthTarget.from_ratio(5)], config
         )
         controller.cancel_active()
         qtbot.wait_until(lambda: not controller.is_running(), timeout=10000)

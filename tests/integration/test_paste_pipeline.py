@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from doccondenser.domain.models import CompressionRatio
+from doccondenser.domain.models import LengthTarget
 from doccondenser.engine.summarizer import SummarizationEngine
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
@@ -56,7 +56,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
     today = date.today().isoformat()  # paste paths use the real current date
 
     controller.start_paste(
-        docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
+        docs, "first pasted text with words " * 10, [LengthTarget.from_ratio(10)], config
     )
     qtbot.wait_until(lambda: bool(results), timeout=30000)
     first = docs / f"{today}-001.md"
@@ -64,7 +64,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
     assert "condensed paste words" in first.read_text("utf-8")
 
     controller.start_paste(
-        docs, "second pasted text with words " * 10, [CompressionRatio.X10], config
+        docs, "second pasted text with words " * 10, [LengthTarget.from_ratio(10)], config
     )
     qtbot.wait_until(lambda: len(results) == 2, timeout=30000)
     second = docs / f"{today}-002.md"
@@ -73,7 +73,7 @@ def test_paste_writes_sequential_daily_files(qtbot, tmp_path, config):
 
     # No dedup: identical paste still produces the next file.
     controller.start_paste(
-        docs, "first pasted text with words " * 10, [CompressionRatio.X10], config
+        docs, "first pasted text with words " * 10, [LengthTarget.from_ratio(10)], config
     )
     qtbot.wait_until(lambda: len(results) == 3, timeout=30000)
     assert (docs / f"{today}-003.md").exists()

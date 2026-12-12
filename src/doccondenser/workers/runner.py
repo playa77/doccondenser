@@ -19,7 +19,6 @@ from doccondenser.domain.models import (
     BatchItemOutcome,
     BatchItemStatus,
     BatchSummary,
-    CompressionRatio,
     ExtractionResult,
     LengthTarget,
     SourceDocument,
@@ -49,7 +48,7 @@ class BatchWorker(QThread):
     def __init__(
         self,
         folder: Path,
-        ratios: list[CompressionRatio],
+        targets: list[LengthTarget],
         config: AppConfig,
         scanner: DirectoryScanner,
         extractor: DocumentExtractor,
@@ -58,7 +57,7 @@ class BatchWorker(QThread):
     ) -> None:
         super().__init__()
         self._folder = Path(folder)
-        self._ratios = list(ratios)
+        self._targets = list(targets)
         self._config = config
         self._scanner = scanner
         self._extractor = extractor
@@ -80,37 +79,35 @@ class BatchWorker(QThread):
                 self.finished_batch.emit(BatchSummary(0, 0, 0, 0, True))
                 return
 
-            # Scan every selected ratio up-front: one cheap pass per ratio,
-            # so the progress bar spans the whole multi-ratio run.
-            plan: list[tuple[SourceDocument, CompressionRatio]] = []
-            for ratio in self._ratios:
+            # Scan every selected target up-front: one cheap pass per target,
+            # so the progress bar spans the whole multi-target run.
+            plan: list[tuple[SourceDocument, LengthTarget]] = []
+            for target in self._targets:
                 self._check_cancel()
-                scan = self._scanner.scan(
-                    self._folder, LengthTarget.from_ratio(ratio.value)
-                )
+                scan = self._scanner.scan(self._folder, target)
                 total_found += len(scan.pending) + len(scan.skipped_existing)
                 for document in scan.skipped_existing:
                     skipped += 1
-                    self.item_logged.emit(self._skipped(document, ratio))
+                    self.item_logged.emit(self._skipped(document, target))
                 for document in scan.pending:
-                    plan.append((document, ratio))
+                    plan.append((document, target))
 
             done = 0
-            for document, ratio in plan:
+            for document, target in plan:
                 self._check_cancel()
                 if document.target_path.exists():
                     # Another source with the same stem was summarized earlier
                     # in this same run (DD-06: first format wins).
                     skipped += 1
-                    self.item_logged.emit(self._skipped(document, ratio))
+                    self.item_logged.emit(self._skipped(document, target))
                     continue
                 try:
-                    outcome = self._process_document(document, ratio)
+                    outcome = self._process_document(document, target)
                 except LlmAuthError as exc:
                     # Fail fast: halt the run to avoid burning guaranteed-bad
                     # requests (design §9).
                     self.fatal_error.emit(str(exc))
-                    self.item_logged.emit(self._failed(document, ratio, str(exc)))
+                    self.item_logged.emit(self._failed(document, target, str(exc)))
                     self.finished_batch.emit(
                         BatchSummary(total_found, succeeded, skipped, failed + 1, False)
                     )
@@ -151,7 +148,7 @@ class BatchWorker(QThread):
     # -- helpers -------------------------------------------------------------
 
     @staticmethod
-    def _skipped(document, ratio: CompressionRatio) -> BatchItemOutcome:
+    def _skipped(document, target: LengthTarget) -> BatchItemOutcome:
         return BatchItemOutcome(
             source_name=document.source_path.name,
             target_name=document.target_path.name,
@@ -160,11 +157,11 @@ class BatchWorker(QThread):
             actual_visible_words=None,
             target_visible_words=None,
             within_tolerance=None,
-            ratio=ratio.value,
+            tag=target.tag,
         )
 
     @staticmethod
-    def _failed(document, ratio: CompressionRatio, message: str) -> BatchItemOutcome:
+    def _failed(document, target: LengthTarget, message: str) -> BatchItemOutcome:
         return BatchItemOutcome(
             source_name=document.source_path.name,
             target_name=document.target_path.name,
@@ -173,7 +170,7 @@ class BatchWorker(QThread):
             actual_visible_words=None,
             target_visible_words=None,
             within_tolerance=None,
-            ratio=ratio.value,
+            tag=target.tag,
         )
 
     def _check_cancel(self) -> None:
@@ -181,14 +178,14 @@ class BatchWorker(QThread):
             raise CancelledError("Batch cancelled.")
 
     def _process_document(
-        self, document: SourceDocument, ratio: CompressionRatio
+        self, document: SourceDocument, target: LengthTarget
     ) -> BatchItemOutcome:
         try:
             extraction: ExtractionResult = self._extractor.extract(document.source_path)
             result: SummaryResult = self._summarizer.summarize(
                 extraction.plain_text,
                 extraction.source_visible_words,
-                LengthTarget.from_ratio(ratio.value),
+                target,
                 self._config,
                 self._cancel,
             )
@@ -202,14 +199,14 @@ class BatchWorker(QThread):
                 actual_visible_words=None,
                 target_visible_words=None,
                 within_tolerance=None,
-                ratio=ratio.value,
+                tag=target.tag,
             )
         except LlmAuthError:
             raise  # propagates to run(): emits fatal_error and halts the run
         except (ExtractionError, LlmApiError, OutputWriteError, DocCondenserError) as exc:
-            return self._failed(document, ratio, str(exc))
+            return self._failed(document, target, str(exc))
         except Exception as exc:  # defensive: never crash the run
-            return self._failed(document, ratio, f"unexpected error: {exc}")
+            return self._failed(document, target, f"unexpected error: {exc}")
 
         message = (
             f"{result.actual_visible_words}w / target {result.target_visible_words}w"
@@ -224,7 +221,7 @@ class BatchWorker(QThread):
             actual_visible_words=result.actual_visible_words,
             target_visible_words=result.target_visible_words,
             within_tolerance=result.within_tolerance,
-            ratio=ratio.value,
+            tag=target.tag,
         )
 
 
@@ -241,7 +238,7 @@ class PasteWorker(QThread):
         self,
         folder: Path,
         pasted_text: str,
-        ratios: list[CompressionRatio],
+        targets: list[LengthTarget],
         config: AppConfig,
         word_counter: VisibleWordCounter,
         summarizer,
@@ -250,7 +247,7 @@ class PasteWorker(QThread):
         super().__init__()
         self._folder = Path(folder)
         self._text = pasted_text
-        self._ratios = list(ratios)
+        self._targets = list(targets)
         self._config = config
         self._word_counter = word_counter
         self._summarizer = summarizer
@@ -266,14 +263,12 @@ class PasteWorker(QThread):
             return
         try:
             source_words = self._word_counter.count_plain_words(self._text)
-            for ratio in self._ratios:
+            for target in self._targets:
                 if self._cancel.is_set():
                     raise CancelledError("Cancelled before write.")
                 try:
                     result = self._summarizer.summarize(
-                        self._text, source_words,
-                        LengthTarget.from_ratio(ratio.value),
-                        self._config, self._cancel,
+                        self._text, source_words, target, self._config, self._cancel
                     )
                     if self._cancel.is_set():
                         raise CancelledError("Cancelled before write.")
@@ -339,13 +334,13 @@ class WorkerController(QObject):
         )
 
     def start_batch(
-        self, folder: Path, ratios: list[CompressionRatio], config: AppConfig
+        self, folder: Path, targets: list[LengthTarget], config: AppConfig
     ) -> BatchWorker:
         if self.is_running():
             raise RuntimeError("A worker is already active; cancel it first.")
         worker = BatchWorker(
             folder=folder,
-            ratios=list(ratios),
+            targets=list(targets),
             config=config,
             scanner=self._scanner,
             extractor=self._extractor,
@@ -357,14 +352,14 @@ class WorkerController(QObject):
         return worker
 
     def start_paste(
-        self, folder: Path, text: str, ratios: list[CompressionRatio], config: AppConfig
+        self, folder: Path, text: str, targets: list[LengthTarget], config: AppConfig
     ) -> PasteWorker:
         if self.is_running():
             raise RuntimeError("A worker is already active; cancel it first.")
         worker = PasteWorker(
             folder=folder,
             pasted_text=text,
-            ratios=list(ratios),
+            targets=list(targets),
             config=config,
             word_counter=self._word_counter,
             summarizer=self._summarizer,
@@ -375,14 +370,14 @@ class WorkerController(QObject):
         return worker
 
     def start_youtube(
-        self, folder: Path, url: str, ratios: list[CompressionRatio], config: AppConfig
+        self, folder: Path, url: str, targets: list[LengthTarget], config: AppConfig
     ) -> YouTubeWorker:
         if self.is_running():
             raise RuntimeError("A worker is already active; cancel it first.")
         worker = YouTubeWorker(
             folder=folder,
             url=url,
-            ratios=list(ratios),
+            targets=list(targets),
             config=config,
             word_counter=self._word_counter,
             summarizer=self._summarizer,

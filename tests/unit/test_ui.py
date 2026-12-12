@@ -240,8 +240,8 @@ class TestYoutubeSourceMode:
     ):
         calls = []
 
-        def fake_start_youtube(ctrl, folder, url, ratios, cfg):
-            calls.append((folder, url, list(ratios), cfg))
+        def fake_start_youtube(ctrl, folder, url, targets, cfg):
+            calls.append((folder, url, list(targets), cfg))
 
         monkeypatch.setattr(WorkerController, "start_youtube", fake_start_youtube)
         window = window_factory(with_key(config), last_folder=str(docs_folder))
@@ -249,10 +249,10 @@ class TestYoutubeSourceMode:
         widget(window, "btn_youtube").click()
 
         assert len(calls) == 1
-        folder, url, ratios, cfg = calls[0]
+        folder, url, targets, cfg = calls[0]
         assert folder == docs_folder
         assert url == YT_URL
-        assert [r.value for r in ratios] == [10]  # default last_ratios
+        assert [t.tag for t in targets] == ["10x"]  # default last_ratios
         saved = json.loads((tmp_path / "config.json").read_text())
         assert saved["last_youtube_url"] == YT_URL
 
