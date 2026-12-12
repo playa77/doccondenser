@@ -76,7 +76,7 @@ class TestSecretRegistry:
         from doccondenser.app import SecretRegistry
 
         registry = SecretRegistry(_BASE_CONFIG)
-        assert registry() == ["", ""]  # no keys at startup
+        assert registry() == ["", "", ""]  # two provider keys + empty Exa key
 
         keyed = data_replace(
             _BASE_CONFIG,
@@ -90,7 +90,7 @@ class TestSecretRegistry:
             ),
         )
         registry.update(keyed)
-        assert registry() == ["sk-later", ""]
+        assert registry() == ["sk-later", "", ""]
 
 
 class TestConfigureLogging:

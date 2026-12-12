@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+import urllib.parse
 
 from PySide6.QtCore import QTime
 from PySide6.QtWidgets import (
@@ -156,6 +157,20 @@ class MainWindow(QMainWindow):
         youtube_layout.addLayout(youtube_row)
         layout.addWidget(youtube_group)
 
+        web_group = QGroupBox("Summarize a web page")
+        web_layout = QVBoxLayout(web_group)
+        web_row = QHBoxLayout()
+        self._web_url = QLineEdit()
+        self._web_url.setObjectName("url_edit")
+        self._web_url.setPlaceholderText("https://example.com/article…")
+        self._web_url.setText(self._config.last_web_url)
+        self._web_button = QPushButton("Fetch & Summarize")
+        self._web_button.setObjectName("btn_url")
+        web_row.addWidget(self._web_url, stretch=1)
+        web_row.addWidget(self._web_button)
+        web_layout.addLayout(web_row)
+        layout.addWidget(web_group)
+
         self._progress = QProgressBar()
         self._progress.setObjectName("progress")
         layout.addWidget(self._progress)
@@ -172,6 +187,8 @@ class MainWindow(QMainWindow):
         self._paste_button.clicked.connect(self._on_start_paste)
         self._youtube_button.clicked.connect(self._on_start_youtube)
         self._youtube_url.editingFinished.connect(self._on_youtube_url_changed)
+        self._web_button.clicked.connect(self._on_start_url)
+        self._web_url.editingFinished.connect(self._on_web_url_changed)
         self._words_check.toggled.connect(self._on_words_toggled)
         self._words_spin.valueChanged.connect(self._on_words_changed)
 
@@ -247,6 +264,8 @@ class MainWindow(QMainWindow):
         self._paste_button.setEnabled(not running)
         self._youtube_url.setEnabled(not running)
         self._youtube_button.setEnabled(not running)
+        self._web_url.setEnabled(not running)
+        self._web_button.setEnabled(not running)
         self._browse.setEnabled(not running)
         self._settings.setEnabled(not running)
         for checkbox in self._ratio_checkboxes.values():
@@ -352,6 +371,32 @@ class MainWindow(QMainWindow):
         url = self._youtube_url.text().strip()
         if url != self._config.last_youtube_url:
             self._apply_config(replace(self._config, last_youtube_url=url))
+
+    def _on_start_url(self) -> None:
+        folder = self._current_folder()
+        if folder is None:
+            self._log_line("ERROR — select a valid folder first.")
+            return
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        url = self._web_url.text().strip()
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            self._log_line("ERROR — enter a full http(s) URL.")
+            return
+        targets = self._selected_targets()
+        if not targets:
+            self._log_line("ERROR — select at least one length target (ratio or word count).")
+            return
+        self._apply_config(replace(self._config, last_web_url=url))
+        self._set_running(True)
+        self._controller.start_url(folder, url, targets, self._config)
+
+    def _on_web_url_changed(self) -> None:
+        url = self._web_url.text().strip()
+        if url != self._config.last_web_url:
+            self._apply_config(replace(self._config, last_web_url=url))
 
     def _on_open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)

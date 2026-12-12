@@ -92,6 +92,11 @@ class SettingsDialog(QDialog):
         self._timeout.setValue(config.request_timeout_sec)
         form.addRow("Request timeout (s):", self._timeout)
 
+        self._exa_key = QLineEdit(config.exa_api_key)
+        self._exa_key.setObjectName("exa_api_key")
+        self._exa_key.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("Exa API key (web retrieval):", self._exa_key)
+
         self._warning = QLabel("")
         self._warning.setWordWrap(True)
         self._warning.setStyleSheet("color: #b06000;")
@@ -121,7 +126,7 @@ class SettingsDialog(QDialog):
                 # provider keeps its own ID (namespaces differ per gateway).
                 model_id=active_model if pid == provider_id else original.model_id,
             )
-        current_exa = self._config.exa_api_key
+        current_exa = self._exa_key.text().strip()
         candidate = AppConfig(
             schema_version=self._config.schema_version,
             active_provider=provider_id,
@@ -174,3 +179,4 @@ class SettingsDialog(QDialog):
         )
         for field in self._api_keys.values():
             field.setEchoMode(mode)
+        self._exa_key.setEchoMode(mode)

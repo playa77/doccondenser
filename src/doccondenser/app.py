@@ -28,9 +28,11 @@ class SecretRegistry:
 
     def __init__(self, config: AppConfig) -> None:
         self._keys = [provider.api_key for provider in config.providers.values()]
+        self._keys.append(config.exa_api_key)
 
     def update(self, config: AppConfig) -> None:
         self._keys = [provider.api_key for provider in config.providers.values()]
+        self._keys.append(config.exa_api_key)
 
     def __call__(self) -> list[str]:
         return list(self._keys)

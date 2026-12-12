@@ -375,6 +375,69 @@ class TestWordsTargetMode:
         assert "length target" in widget(window, "log").toPlainText()
 
 
+class TestUrlSourceMode:
+    WEB_URL = "https://example.com/article"
+
+    def test_widgets_exist(self, window_factory, config):
+        window = window_factory(config)
+        widget(window, "url_edit")
+        widget(window, "btn_url")
+
+    def test_url_restored_from_config(self, window_factory, config):
+        window = window_factory(replace(config, last_web_url=self.WEB_URL))
+        assert widget(window, "url_edit").text() == self.WEB_URL
+
+    def test_url_editing_persists(self, window_factory, config, tmp_path):
+        window = window_factory(with_key(config))
+        field = widget(window, "url_edit")
+        field.setText(self.WEB_URL)
+        field.editingFinished.emit()
+        saved = json.loads((tmp_path / "config.json").read_text())
+        assert saved["last_web_url"] == self.WEB_URL
+
+    def test_start_url_calls_controller(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_url(ctrl, folder, url, targets, cfg):
+            calls.append((folder, url, [t.tag for t in targets]))
+
+        monkeypatch.setattr(WorkerController, "start_url", fake_start_url)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "url_edit").setText(self.WEB_URL)
+        widget(window, "btn_url").click()
+        assert len(calls) == 1
+        assert calls[0] == (docs_folder, self.WEB_URL, ["10x"])
+
+    def test_invalid_url_rejected(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        started = []
+        monkeypatch.setattr(
+            WorkerController, "start_url", lambda *a, **k: started.append(1)
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "url_edit").setText("not a url")
+        widget(window, "btn_url").click()
+        assert started == []
+        assert "URL" in widget(window, "log").toPlainText()
+
+    def test_exa_key_settings_row(self, config):
+        cfg = replace(config, exa_api_key="exa-secret")
+        dialog = SettingsDialog(cfg)
+        field = dialog.findChild(QObject, "exa_api_key")
+        assert field is not None
+        assert field.echoMode() == QLineEdit.EchoMode.Password
+        assert field.text() == "exa-secret"
+        assert dialog.get_updated_config().exa_api_key == "exa-secret"
+
+    def test_exa_key_editable(self, config):
+        dialog = SettingsDialog(config)
+        dialog.findChild(QObject, "exa_api_key").setText("new-exa-key")
+        assert dialog.get_updated_config().exa_api_key == "new-exa-key"
+
+
 class TestSettingsDialog:
     def test_preserves_unedited_v1_2_fields(self, config):
         """Settings must pass through fields it does not edit (incl. last_youtube_url)."""
