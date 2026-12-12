@@ -438,6 +438,84 @@ class TestUrlSourceMode:
         assert dialog.get_updated_config().exa_api_key == "new-exa-key"
 
 
+class TestTransformButtons:
+    def test_widgets_exist(self, window_factory, config):
+        window = window_factory(config)
+        widget(window, "btn_translate")
+        widget(window, "btn_polish")
+
+    def test_translate_click_calls_controller(
+        self, window_factory, config, monkeypatch
+    ):
+        calls = []
+        monkeypatch.setattr(
+            WorkerController,
+            "start_transform",
+            lambda ctrl, kind, text, cfg: calls.append((kind, text)),
+        )
+        window = window_factory(with_key(config))
+        widget(window, "paste_area").setPlainText("Eins zwei drei")
+        widget(window, "btn_translate").click()
+        assert calls == [("translate", "Eins zwei drei")]
+
+    def test_polish_click_calls_controller(
+        self, window_factory, config, monkeypatch
+    ):
+        calls = []
+        monkeypatch.setattr(
+            WorkerController,
+            "start_transform",
+            lambda ctrl, kind, text, cfg: calls.append((kind, text)),
+        )
+        window = window_factory(with_key(config))
+        widget(window, "paste_area").setPlainText("Som text with errorz")
+        widget(window, "btn_polish").click()
+        assert calls == [("polish", "Som text with errorz")]
+
+    def test_empty_paste_rejected(self, window_factory, config, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            WorkerController,
+            "start_transform",
+            lambda ctrl, kind, text, cfg: calls.append(kind),
+        )
+        window = window_factory(with_key(config))
+        widget(window, "btn_translate").click()
+        assert calls == []
+        assert "empty" in widget(window, "log").toPlainText()
+
+    def test_success_replaces_paste_text_and_logs(
+        self, window_factory, config, monkeypatch
+    ):
+        from doccondenser.engine.transformer import TransformResult
+
+        monkeypatch.setattr(
+            WorkerController, "start_transform", lambda *a, **k: None
+        )
+        window = window_factory(with_key(config))
+        widget(window, "paste_area").setPlainText("Eins zwei")
+        widget(window, "btn_translate").click()
+        window._controller.transform_succeeded.emit(
+            TransformResult("One two", "German → English", 2, 2)
+        )
+        assert widget(window, "paste_area").toPlainText() == "One two"
+        assert "Translated — German → English" in widget(window, "log").toPlainText()
+        assert widget(window, "btn_translate").isEnabled()
+
+    def test_failure_logs_error_and_reenables(
+        self, window_factory, config, monkeypatch
+    ):
+        monkeypatch.setattr(
+            WorkerController, "start_transform", lambda *a, **k: None
+        )
+        window = window_factory(with_key(config))
+        widget(window, "paste_area").setPlainText("Eins")
+        widget(window, "btn_polish").click()
+        window._controller.transform_failed.emit("boom")
+        assert "ERROR — boom" in widget(window, "log").toPlainText()
+        assert widget(window, "btn_polish").isEnabled()
+
+
 class TestSettingsDialog:
     def test_preserves_unedited_v1_2_fields(self, config):
         """Settings must pass through fields it does not edit (incl. last_youtube_url)."""

@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self._controller = controller
         self._config = initial_config
         self._on_config_changed = on_config_changed
+        self._pending_transform = ""
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -139,6 +140,15 @@ class MainWindow(QMainWindow):
         self._paste_button.setObjectName("btn_paste")
         paste_layout.addWidget(self._paste_area)
         paste_layout.addWidget(self._paste_button)
+        transform_row = QHBoxLayout()
+        self._translate_button = QPushButton("Translate DE ⇄ EN")
+        self._translate_button.setObjectName("btn_translate")
+        self._polish_button = QPushButton("Fix Spelling & Grammar")
+        self._polish_button.setObjectName("btn_polish")
+        transform_row.addWidget(self._translate_button)
+        transform_row.addWidget(self._polish_button)
+        transform_row.addStretch(1)
+        paste_layout.addLayout(transform_row)
         layout.addWidget(paste_group, stretch=1)
 
         youtube_group = QGroupBox("Summarize a YouTube video")
@@ -191,12 +201,21 @@ class MainWindow(QMainWindow):
         self._web_url.editingFinished.connect(self._on_web_url_changed)
         self._words_check.toggled.connect(self._on_words_toggled)
         self._words_spin.valueChanged.connect(self._on_words_changed)
+        self._translate_button.clicked.connect(
+            lambda: self._on_start_transform("translate")
+        )
+        self._polish_button.clicked.connect(
+            lambda: self._on_start_transform("polish")
+        )
 
         self._controller.stage.connect(self._log_line)
         self._controller.item_logged.connect(self._on_item_logged)
         self._controller.progress.connect(self._on_progress)
         self._controller.finished_batch.connect(self._on_batch_finished)
         self._controller.fatal_error.connect(self._on_fatal_error)
+        self._controller.transform_succeeded.connect(self._on_transform_succeeded)
+        self._controller.transform_failed.connect(self._on_transform_failed)
+        self._controller.transform_cancelled.connect(self._on_transform_cancelled)
 
         self._refresh_banner()
         self._set_running(False)
@@ -273,6 +292,8 @@ class MainWindow(QMainWindow):
         self._cancel.setEnabled(running)
         self._words_check.setEnabled(not running)
         self._words_spin.setEnabled(not running)
+        self._translate_button.setEnabled(not running)
+        self._polish_button.setEnabled(not running)
 
     # -- slots ---------------------------------------------------------------
 
@@ -397,6 +418,42 @@ class MainWindow(QMainWindow):
         url = self._web_url.text().strip()
         if url != self._config.last_web_url:
             self._apply_config(replace(self._config, last_web_url=url))
+
+    # -- paste transforms ------------------------------------------------------
+
+    def _on_start_transform(self, kind: str) -> None:
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        text = self._paste_area.toPlainText()
+        if not text.strip():
+            self._log_line("ERROR — paste area is empty.")
+            return
+        self._pending_transform = kind
+        self._set_running(True)
+        self._controller.start_transform(kind, text, self._config)
+
+    def _on_transform_succeeded(self, result) -> None:
+        self._paste_area.setPlainText(result.text)
+        if self._pending_transform == "translate":
+            self._log_line(
+                f"Translated — {result.note} "
+                f"({result.words_in}w → {result.words_out}w)"
+            )
+        else:
+            self._log_line(
+                f"Proofread ({result.words_in}w → {result.words_out}w)"
+            )
+        self._pending_transform = ""
+        self._set_running(False)
+
+    def _on_transform_failed(self, message: str) -> None:
+        self._log_line(f"ERROR — {message}")
+        self._set_running(False)
+
+    def _on_transform_cancelled(self) -> None:
+        self._log_line("CANCELLED — transform aborted")
+        self._set_running(False)
 
     def _on_open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)

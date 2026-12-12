@@ -7,7 +7,7 @@ worker; signals are re-broadcast once for every mode.
 
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QThread, Signal
 
 from doccondenser.config.store import ConfigStore
 from doccondenser.domain.models import (
@@ -16,6 +16,7 @@ from doccondenser.domain.models import (
     BatchSummary,
     LengthTarget,
 )
+from doccondenser.engine.transformer import TransformEngine
 from doccondenser.sources.adapters import PasteSource, UrlSource, YouTubeSource
 from doccondenser.sources.policies import DailyPolicy, StemPolicy
 from doccondenser.web.fetcher import fetch_page
@@ -24,6 +25,7 @@ from doccondenser.workers.source_runner import (
     PlannedSource,
     SourceRunWorker,
 )
+from doccondenser.workers.transform_worker import TextTransformWorker
 from doccondenser.youtube.fetcher import fetch_transcript
 
 
@@ -35,6 +37,9 @@ class WorkerController(QObject):
     progress = Signal(int, int)
     finished_batch = Signal(BatchSummary)
     fatal_error = Signal(str)
+    transform_succeeded = Signal(object)  # TransformResult
+    transform_failed = Signal(str)
+    transform_cancelled = Signal()
 
     def __init__(
         self,
@@ -46,6 +51,7 @@ class WorkerController(QObject):
         config_store: ConfigStore | None = None,
         youtube_fetcher=None,
         web_fetcher=None,
+        transformer: TransformEngine | None = None,
     ) -> None:
         super().__init__()
         self._scanner = scanner
@@ -56,21 +62,25 @@ class WorkerController(QObject):
         self._config_store = config_store
         self._youtube_fetcher = youtube_fetcher or fetch_transcript
         self._web_fetcher = web_fetcher or fetch_page
-        self._worker: SourceRunWorker | None = None
+        self._transformer = transformer
+        self._worker: QThread | None = None
 
     def is_running(self) -> bool:
         worker = self._worker
         return (
             worker is not None
-            and isinstance(worker, SourceRunWorker)
+            and isinstance(worker, QThread)
             and worker.isRunning()
         )
+
+    def _ensure_idle(self) -> None:
+        if self.is_running():
+            raise RuntimeError("A worker is already active; cancel it first.")
 
     def start_batch(
         self, folder: Path, targets: list[LengthTarget], config: AppConfig
     ) -> SourceRunWorker:
-        if self.is_running():
-            raise RuntimeError("A worker is already active; cancel it first.")
+        self._ensure_idle()
         worker = SourceRunWorker(
             folder=folder,
             config=config,
@@ -139,8 +149,7 @@ class WorkerController(QObject):
     def _start_plan(
         self, folder: Path, plan: list[PlannedSource], config: AppConfig
     ) -> SourceRunWorker:
-        if self.is_running():
-            raise RuntimeError("A worker is already active; cancel it first.")
+        self._ensure_idle()
         worker = SourceRunWorker(
             folder=folder,
             config=config,
@@ -150,10 +159,26 @@ class WorkerController(QObject):
         )
         return self._track(worker)
 
+    def start_transform(self, kind: str, text: str, config: AppConfig) -> TextTransformWorker:
+        """Run a paste-area transform (``translate`` or ``polish``)."""
+        self._ensure_idle()
+        if self._transformer is None:
+            raise RuntimeError("No transform engine configured.")
+        worker = TextTransformWorker(kind, text, config, self._transformer)
+        self._worker = worker
+        worker.succeeded.connect(self.transform_succeeded)
+        worker.failed.connect(self.transform_failed)
+        worker.cancelled.connect(self.transform_cancelled)
+        worker.finished.connect(self._clear)
+        worker.start()
+        return worker
+
     def cancel_active(self) -> None:
         worker = self._worker
-        if isinstance(worker, SourceRunWorker):
-            worker.request_cancel()
+        if isinstance(worker, QThread):
+            request_cancel = getattr(worker, "request_cancel", None)
+            if callable(request_cancel):
+                request_cancel()
 
     def _track(self, worker: SourceRunWorker) -> SourceRunWorker:
         self._worker = worker
