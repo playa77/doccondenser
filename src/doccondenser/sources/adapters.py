@@ -99,6 +99,10 @@ class UrlSource:
         self._exa_key = exa_key
         self._stage = on_stage or (lambda line: None)
 
+    def set_stage(self, on_stage) -> None:
+        """Worker wiring: stage lines flow to the UI log during the run."""
+        self._stage = on_stage or (lambda line: None)
+
     def materialize(self, cancel: threading.Event) -> SourceMaterial:
         self._stage(f"Fetching page {self._url}…")
         result = self._fetcher(
@@ -152,6 +156,10 @@ class YouTubeSource:
         self._words = word_counter
         self._folder = Path(folder)
         self._url = url
+        self._stage = on_stage or (lambda line: None)
+
+    def set_stage(self, on_stage) -> None:
+        """Worker wiring: stage lines flow to the UI log during the run."""
         self._stage = on_stage or (lambda line: None)
 
     def materialize(self, cancel: threading.Event) -> SourceMaterial:

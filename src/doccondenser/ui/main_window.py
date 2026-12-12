@@ -26,7 +26,6 @@ from doccondenser.domain.models import (
     AppConfig,
     BatchItemStatus,
     LengthTarget,
-    SummaryResult,
 )
 from doccondenser.youtube.fetcher import video_id_from
 from doccondenser.ui.settings_dialog import SettingsDialog
@@ -176,25 +175,11 @@ class MainWindow(QMainWindow):
         self._words_check.toggled.connect(self._on_words_toggled)
         self._words_spin.valueChanged.connect(self._on_words_changed)
 
+        self._controller.stage.connect(self._log_line)
         self._controller.item_logged.connect(self._on_item_logged)
         self._controller.progress.connect(self._on_progress)
         self._controller.finished_batch.connect(self._on_batch_finished)
         self._controller.fatal_error.connect(self._on_fatal_error)
-        self._controller.paste_succeeded.connect(self._on_paste_succeeded)
-        self._controller.paste_failed.connect(self._on_paste_failed)
-        self._controller.paste_cancelled.connect(
-            lambda: self._log_line("CANCELLED — paste summarization aborted")
-        )
-        self._controller.youtube_stage.connect(self._log_line)
-        self._controller.youtube_transcript_saved.connect(
-            self._on_youtube_transcript_saved
-        )
-        self._controller.youtube_succeeded.connect(self._on_youtube_succeeded)
-        self._controller.youtube_failed.connect(self._on_youtube_failed)
-        self._controller.youtube_cancelled.connect(
-            lambda: self._log_line("CANCELLED — YouTube fetch aborted")
-        )
-        self._controller.youtube_finished.connect(lambda: self._set_running(False))
 
         self._refresh_banner()
         self._set_running(False)
@@ -341,18 +326,6 @@ class MainWindow(QMainWindow):
         self._log_line(f"FATAL — {message}")
         self._set_running(False)
 
-    def _on_paste_succeeded(self, path_str: str, result: SummaryResult) -> None:
-        name = Path(path_str).name
-        self._log_line(
-            f"{name}: OK — {result.actual_visible_words}w "
-            f"/ target {result.target_visible_words}w"
-        )
-        self._set_running(False)
-
-    def _on_paste_failed(self, message: str) -> None:
-        self._log_line(f"ERROR — {message}")
-        self._set_running(False)
-
     def _on_start_youtube(self) -> None:
         folder = self._current_folder()
         if folder is None:
@@ -379,19 +352,6 @@ class MainWindow(QMainWindow):
         url = self._youtube_url.text().strip()
         if url != self._config.last_youtube_url:
             self._apply_config(replace(self._config, last_youtube_url=url))
-
-    def _on_youtube_transcript_saved(self, path_str: str) -> None:
-        self._log_line(f"{Path(path_str).name}: transcript saved")
-
-    def _on_youtube_succeeded(self, path_str: str, result: SummaryResult) -> None:
-        name = Path(path_str).name
-        self._log_line(
-            f"{name}: OK — {result.actual_visible_words}w "
-            f"/ target {result.target_visible_words}w"
-        )
-
-    def _on_youtube_failed(self, message: str) -> None:
-        self._log_line(f"ERROR — {message}")
 
     def _on_open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)

@@ -1,6 +1,10 @@
-"""Tests for BatchWorker, PasteWorker, WorkerController (spec §8.11 + v2 multi-ratio)."""
+"""Tests for SourceRunWorker + WorkerController (design §2.1; C-06).
 
-from datetime import date
+The unified worker replaces BatchWorker/PasteWorker/YouTubeWorker: every
+source is a PlannedSource (adapter + policy + targets), every action runs
+through the same loop. Behavior pins are ported from the v1.1 worker tests.
+"""
+
 from pathlib import Path
 
 import pytest
@@ -19,10 +23,23 @@ from doccondenser.domain.models import (
     SourceDocument,
     SummaryResult,
 )
+from doccondenser.sources.adapters import PasteSource
+from doccondenser.sources.policies import DailyPolicy
 from doccondenser.text.word_counter import VisibleWordCounter
-from doccondenser.workers.runner import BatchWorker, PasteWorker, WorkerController
+from doccondenser.web.fetcher import PageResult
+from doccondenser.workers.runner import WorkerController
+from doccondenser.workers.source_runner import (
+    BatchScanJob,
+    PlannedSource,
+    SourceRunWorker,
+)
+from doccondenser.youtube.fetcher import TranscriptResult
 
 from tests.unit.test_summarizer import make_config
+
+X5 = LengthTarget.from_ratio(5)
+X10 = LengthTarget.from_ratio(10)
+X20 = LengthTarget.from_ratio(20)
 
 
 def make_doc(folder: Path, name: str, target: LengthTarget) -> SourceDocument:
@@ -68,7 +85,7 @@ class FakeSummarizer:
         self.per_name = dict(per_name or {})
         self.default = default or SummaryResult("# Summary", 500, 50, 50, 1, True, 1)
 
-    def summarize(self, text, source_words, ratio, config, cancel_event):
+    def summarize(self, text, source_words, target, config, cancel_event):
         entry = self.per_name.get("default", self.default)
         if isinstance(entry, Exception):
             raise entry
@@ -88,11 +105,14 @@ class FakeWriter:
         return target_path
 
     def next_paste_path(self, folder, today=None):
-        # Delegate to the real allocation: it scans the folder for written
-        # files, so per-ratio paste files number sequentially.
         from doccondenser.files.writer import OutputWriter
 
         return OutputWriter().next_paste_path(folder, today=today)
+
+    def next_paste_txt_path(self, folder, today=None):
+        from doccondenser.files.writer import OutputWriter
+
+        return OutputWriter().next_paste_txt_path(folder, today=today)
 
 
 @pytest.fixture()
@@ -100,31 +120,55 @@ def config():
     return make_config()
 
 
-class RecordingBatch:
+class Recording:
     def __init__(self, worker):
         self.progress = []
         self.outcomes = []
         self.summaries = []
         self.fatal = []
+        self.stages = []
         worker.progress.connect(lambda done, total: self.progress.append((done, total)))
         worker.item_logged.connect(self.outcomes.append)
         worker.finished_batch.connect(self.summaries.append)
         worker.fatal_error.connect(self.fatal.append)
+        worker.stage.connect(self.stages.append)
 
 
-def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None, writer=None, targets=None):
-    return BatchWorker(
+def make_batch_worker(tmp_path, config, scanner=None, extractor=None, summarizer=None,
+                     writer=None, targets=None):
+    return SourceRunWorker(
         folder=tmp_path,
-        targets=targets if targets is not None else [LengthTarget.from_ratio(10)],
         config=config,
-        scanner=scanner or FakeScanner(["a.txt"]),
-        extractor=extractor or FakeExtractor(),
         summarizer=summarizer or FakeSummarizer(),
         writer=writer or FakeWriter(),
+        scan_job=BatchScanJob(
+            scanner=scanner or FakeScanner(["a.txt"]),
+            extractor=extractor or FakeExtractor(),
+            targets=targets if targets is not None else [X10],
+        ),
     )
 
 
-class TestBatchWorker:
+def make_paste_worker(tmp_path, config, text="some pasted words", summarizer=None,
+                      writer=None, targets=None):
+    plan = [
+        PlannedSource(
+            PasteSource(text, VisibleWordCounter()),
+            DailyPolicy(),
+            targets if targets is not None else [X10],
+            source_name="pasted text",
+        )
+    ]
+    return SourceRunWorker(
+        folder=tmp_path,
+        config=config,
+        summarizer=summarizer or FakeSummarizer(),
+        writer=writer or FakeWriter(),
+        plan=plan,
+    )
+
+
+class TestBatchRuns:
     def test_happy_batch(self, tmp_path, config):
         docs = ["a.txt", "b.txt"]
         skipped = ["done.txt"]
@@ -134,7 +178,7 @@ class TestBatchWorker:
             scanner=FakeScanner(docs, skipped),
             writer=writer,
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         assert rec.fatal == []
@@ -147,20 +191,16 @@ class TestBatchWorker:
             BatchItemStatus.SUCCEEDED,
         ]
         assert rec.outcomes[1].tag == "10x"
+        assert rec.outcomes[1].source_name == "a.txt"
         assert rec.progress[-1] == (2, 2)
 
-    def test_multi_ratio_summarizes_each_selected_ratio(self, tmp_path, config):
-        """One source, ratios [5, 10]: two summaries, per-ratio outcomes."""
-        summarizer = FakeSummarizer(
-            default=SummaryResult("# S", 500, 100, 100, 1, True, 1)
-        )
+    def test_multi_target_summarizes_each_selected_target(self, tmp_path, config):
         worker = make_batch_worker(
             tmp_path, config,
             scanner=FakeScanner(["a.txt"]),
-            summarizer=summarizer,
-            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
+            targets=[X5, X10],
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         statuses = [(o.source_name, o.tag, o.status) for o in rec.outcomes]
@@ -174,15 +214,27 @@ class TestBatchWorker:
         assert (summary.total_found, summary.succeeded, summary.skipped, summary.cancelled) == (2, 2, 0, False)
         assert rec.progress[-1] == (2, 2)
 
-    def test_multi_ratio_skips_existing_per_ratio(self, tmp_path, config):
-        """a.5x.md exists, a.10x.md does not: 5x skipped, 10x processed."""
+    def test_words_target_writes_w_tag_file(self, tmp_path, config):
+        worker = make_batch_worker(
+            tmp_path, config,
+            scanner=FakeScanner(["a.txt"]),
+            targets=[LengthTarget.from_words(300)],
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert (tmp_path / "a.300w.md").exists()
+        assert rec.outcomes[0].tag == "300w"
+        assert rec.summaries[0].succeeded == 1
+
+    def test_multi_target_skips_existing_per_target(self, tmp_path, config):
         (tmp_path / "a.5x.md").write_text("existing", encoding="utf-8")
         worker = make_batch_worker(
             tmp_path, config,
             scanner=FakeScanner(["a.txt"]),
-            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
+            targets=[X5, X10],
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         statuses = [(o.source_name, o.tag, o.status) for o in rec.outcomes]
@@ -199,7 +251,7 @@ class TestBatchWorker:
             scanner=FakeScanner(["bad.epub", "good.txt"]),
             extractor=extractor,
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         statuses = [o.status for o in rec.outcomes]
@@ -207,14 +259,14 @@ class TestBatchWorker:
         assert rec.summaries[0].failed == 1
         assert rec.summaries[0].succeeded == 1
 
-    def test_auth_error_halts_batch(self, tmp_path, config):
+    def test_auth_error_halts_run(self, tmp_path, config):
         summarizer = FakeSummarizer(per_name={"default": LlmAuthError("auth failed: 401")})
         worker = make_batch_worker(
             tmp_path, config,
             scanner=FakeScanner(["a.txt", "b.txt"]),
             summarizer=summarizer,
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         assert rec.fatal and "auth" in rec.fatal[0].lower()
@@ -228,7 +280,7 @@ class TestBatchWorker:
         worker = make_batch_worker(
             tmp_path, config, scanner=FakeScanner(["a.txt", "b.txt"]), summarizer=summarizer
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
         assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED, BatchItemStatus.FAILED]
 
@@ -237,13 +289,13 @@ class TestBatchWorker:
         worker = make_batch_worker(
             tmp_path, config, scanner=FakeScanner(["a.txt", "b.txt"]), writer=writer
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
         assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED, BatchItemStatus.SUCCEEDED]
 
-    def test_same_stem_second_format_skipped_mid_batch(self, tmp_path, config):
+    def test_same_stem_second_format_skipped_mid_run(self, tmp_path, config):
         """DD-06: book.pdf + book.epub → first processed wins, second skipped."""
-        txt_doc = make_doc(tmp_path, "a.txt", LengthTarget.from_ratio(10))  # target a.10x.md
+        txt_doc = make_doc(tmp_path, "a.txt", X10)  # target a.10x.md
         epub_doc = SourceDocument(
             source_path=tmp_path / "a.epub",
             stem="a",
@@ -254,7 +306,7 @@ class TestBatchWorker:
         worker = make_batch_worker(
             tmp_path, config, scanner=FakeScanner([txt_doc, epub_doc])
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         statuses = [(o.source_name, o.status) for o in rec.outcomes]
@@ -267,9 +319,9 @@ class TestBatchWorker:
         content = (tmp_path / "a.10x.md").read_text(encoding="utf-8")
         assert content  # exactly one summary, from a.txt
 
-    def test_precancelled_batch_processes_nothing(self, tmp_path, config):
+    def test_precancelled_run_processes_nothing(self, tmp_path, config):
         worker = make_batch_worker(tmp_path, config, scanner=FakeScanner(["a.txt"]))
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.request_cancel()
         worker.run()
         assert rec.outcomes == []
@@ -277,16 +329,15 @@ class TestBatchWorker:
         assert rec.summaries[0].succeeded == 0
 
     def test_cancel_between_files_reports_real_counts(self, tmp_path, config):
-        """Cancelled batch summary must show real counts, not zeros (#review-1)."""
         docs = ["a.txt", "b.txt", "c.txt"]
         summarizer = FakeSummarizer()
         original = summarizer.summarize
         calls = 0
 
-        def cancel_after_first(text, source_words, ratio_, config_, cancel_event):
+        def cancel_after_first(text, source_words, target, config_, cancel_event):
             nonlocal calls
             calls += 1
-            result = original(text, source_words, ratio_, config_, cancel_event)
+            result = original(text, source_words, target, config_, cancel_event)
             if calls == 1:
                 cancel_event.set()
             return result
@@ -295,93 +346,206 @@ class TestBatchWorker:
         worker = make_batch_worker(
             tmp_path, config, scanner=FakeScanner(docs), summarizer=summarizer
         )
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         summary = rec.summaries[0]
         assert (summary.total_found, summary.succeeded, summary.skipped, summary.failed, summary.cancelled) == (3, 1, 0, 0, True)
 
-    def test_scanner_failure_emits_fatal_and_finishes(self, tmp_path, config):
-        """A scan crash must not wedge the UI: fatal_error + finished_batch (#review-2)."""
+    def test_cancel_between_files_no_extra_outcomes(self, tmp_path, config):
+        """Cancel while file 2 is pending: one SUCCEEDED, run stops, no bogus outcome."""
 
+        class CancelAfterFirst(FakeSummarizer):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def summarize(self, text, source_words, target, config_, cancel_event):
+                self.calls += 1
+                result = super().summarize(text, source_words, target, config_, cancel_event)
+                if self.calls == 1:
+                    cancel_event.set()
+                return result
+
+        worker = make_batch_worker(
+            tmp_path, config,
+            scanner=FakeScanner(["a.txt", "b.txt"]),
+            summarizer=CancelAfterFirst(),
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.SUCCEEDED]
+        assert rec.summaries[0].cancelled is True
+
+    def test_scanner_failure_emits_fatal_and_finishes(self, tmp_path, config):
         class ExplodingScanner:
-            def scan(self, folder, ratio):
+            def scan(self, folder, target):
                 raise RuntimeError("network share vanished")
 
         worker = make_batch_worker(tmp_path, config, scanner=ExplodingScanner())
-        rec = RecordingBatch(worker)
+        rec = Recording(worker)
         worker.run()
 
         assert rec.fatal and "share vanished" in rec.fatal[0]
         assert len(rec.summaries) == 1  # UI re-enable path must run
 
 
-class TestPasteWorker:
-    def test_multi_ratio_paste_writes_one_file_per_ratio(self, tmp_path, config):
-        """Paste at ratios [5, 10]: two daily-numbered files, no dedup."""
+class TestPasteRuns:
+    def test_multi_target_paste_writes_one_file_per_target(self, tmp_path, config):
+        from datetime import date
+
         writer = FakeWriter()
-        worker = PasteWorker(
-            folder=tmp_path,
-            pasted_text="some pasted words",
-            targets=[LengthTarget.from_ratio(5), LengthTarget.from_ratio(10)],
-            config=config,
-            word_counter=VisibleWordCounter(),
-            summarizer=FakeSummarizer(),
-            writer=writer,
+        worker = make_paste_worker(
+            tmp_path, config, targets=[X5, X10], writer=writer
         )
-        results = []
-        worker.succeeded.connect(lambda path, result: results.append(path))
+        rec = Recording(worker)
         worker.run()
         today = date.today().isoformat()  # paste paths use the real current date
-        assert [Path(p).name for p in results] == [f"{today}-001.md", f"{today}-002.md"]
-        assert len(writer.written) == 2
+        assert [p.name for p in writer.written] == [f"{today}-001.md", f"{today}-002.md"]
+        assert rec.summaries[0].succeeded == 2
+        assert [o.tag for o in rec.outcomes] == ["5x", "10x"]
 
-    def test_failure_emits_failed(self, tmp_path, config):
-        worker = PasteWorker(
-            folder=tmp_path,
-            pasted_text="words",
-            targets=[LengthTarget.from_ratio(10)],
-            config=config,
-            word_counter=VisibleWordCounter(),
+    def test_failure_emits_failed_outcome_and_continues(self, tmp_path, config):
+        worker = make_paste_worker(
+            tmp_path, config,
             summarizer=FakeSummarizer(per_name={"default": LlmApiError("boom")}),
-            writer=FakeWriter(),
+            targets=[X5, X10],
         )
-        failures = []
-        worker.failed.connect(failures.append)
+        rec = Recording(worker)
         worker.run()
-        assert failures and "boom" in failures[0]
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED, BatchItemStatus.FAILED]
+        assert "boom" in rec.outcomes[0].message
+        assert rec.fatal == []
 
     def test_precancelled(self, tmp_path, config):
-        worker = PasteWorker(
-            folder=tmp_path,
-            pasted_text="words",
-            targets=[LengthTarget.from_ratio(10)],
-            config=config,
-            word_counter=VisibleWordCounter(),
-            summarizer=FakeSummarizer(),
-            writer=FakeWriter(),
-        )
-        cancelled = []
-        worker.cancelled.connect(lambda: cancelled.append(True))
+        worker = make_paste_worker(tmp_path, config)
+        rec = Recording(worker)
         worker.request_cancel()
         worker.run()
-        assert cancelled == [True]
+        assert rec.summaries[0].cancelled is True
+        assert rec.outcomes == []
+
+
+class TestUrlRuns:
+    def test_url_run_fetches_and_summarizes_per_target(self, tmp_path, config):
+        def fake_fetch(url, *, cancel_event=None, exa_key="", on_stage=None):
+            if on_stage:
+                on_stage("Fetched the page")
+            return PageResult(title="An Article", text="page words here\n")
+
+        plan = [
+            PlannedSource(
+                _make_url_adapter(fake_fetch, tmp_path),
+                _stem_policy(),
+                [X5, X10],
+                source_name="https://example.com/a",
+            )
+        ]
+        worker = SourceRunWorker(
+            folder=tmp_path, config=config,
+            summarizer=FakeSummarizer(), writer=FakeWriter(), plan=plan,
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert any("Fetched the page" in s for s in rec.stages)
+        assert (tmp_path / "An Article.txt").exists()
+        assert (tmp_path / "An Article.5x.md").exists()
+        assert (tmp_path / "An Article.10x.md").exists()
+        assert rec.summaries[0].succeeded == 2
+
+    def test_fetch_failure_emits_failed_outcome(self, tmp_path, config):
+        from doccondenser.domain.errors import WebFetchError
+
+        def fake_fetch(url, *, cancel_event=None, exa_key="", on_stage=None):
+            raise WebFetchError("page fetch failed (HTTP 403)")
+
+        plan = [
+            PlannedSource(
+                _make_url_adapter(fake_fetch, tmp_path),
+                _stem_policy(),
+                [X10],
+                source_name="https://example.com/a",
+            )
+        ]
+        worker = SourceRunWorker(
+            folder=tmp_path, config=config,
+            summarizer=FakeSummarizer(), writer=FakeWriter(), plan=plan,
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.FAILED]
+        assert "403" in rec.outcomes[0].message
+        assert rec.summaries[0].failed == 1
+
+
+def _make_url_adapter(fetcher, folder):
+    from doccondenser.sources.adapters import UrlSource
+
+    return UrlSource(fetcher, FakeWriter(), VisibleWordCounter(), folder, "https://example.com/a")
+
+
+def _stem_policy():
+    from doccondenser.sources.policies import StemPolicy
+
+    return StemPolicy()
+
+
+class TestYouTubeAlignment:
+    def test_youtube_summary_skip_if_exists(self, tmp_path, config):
+        """v1.2 alignment: an existing `<title>.10x.md` is skipped, not overwritten."""
+        (tmp_path / "Test Video.txt").write_text("hello world\n", encoding="utf-8")
+        (tmp_path / "Test Video.10x.md").write_text("old summary", encoding="utf-8")
+
+        def fake_fetch(url, *, language="en", cancel_event=None, folder=None, on_throttle=None):
+            return TranscriptResult(
+                video_id="dQw4W9WgXcQ", title="Test Video",
+                text="hello world\n", language_code="en", generated=False, reused=True,
+            )
+
+        from doccondenser.sources.adapters import YouTubeSource
+
+        plan = [
+            PlannedSource(
+                YouTubeSource(fake_fetch, FakeWriter(), VisibleWordCounter(), tmp_path,
+                              "https://youtu.be/dQw4W9WgXcQ"),
+                _stem_policy(),
+                [X10],
+                source_name="https://youtu.be/dQw4W9WgXcQ",
+            )
+        ]
+        worker = SourceRunWorker(
+            folder=tmp_path, config=config,
+            summarizer=FakeSummarizer(), writer=FakeWriter(), plan=plan,
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.SKIPPED]
+        assert (tmp_path / "Test Video.10x.md").read_text(encoding="utf-8") == "old summary"
 
 
 class TestWorkerController:
-    def test_single_active_worker_lifecycle(self, tmp_path, config, qtbot):
-        controller = WorkerController(
+    def _controller(self, **overrides):
+        kwargs = dict(
             scanner=FakeScanner(["a.txt"]),
             extractor=FakeExtractor(),
             word_counter=VisibleWordCounter(),
             summarizer=FakeSummarizer(),
             writer=FakeWriter(),
         )
+        kwargs.update(overrides)
+        return WorkerController(**kwargs)
+
+    def test_single_active_worker_lifecycle(self, tmp_path, config, qtbot):
+        controller = self._controller()
         assert not controller.is_running()
-        worker = controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
+        worker = controller.start_batch(tmp_path, [X10], config)
         assert controller.is_running()
         with pytest.raises(RuntimeError):
-            controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
+            controller.start_batch(tmp_path, [X10], config)
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)
         assert worker.isFinished()
 
@@ -393,13 +557,50 @@ class TestWorkerController:
                 time.sleep(0.4)
                 return FakeSummarizer.summarize(self, *args, **kwargs)
 
-        controller = WorkerController(
-            scanner=FakeScanner(["a.txt"]),
-            extractor=FakeExtractor(),
-            word_counter=VisibleWordCounter(),
-            summarizer=SlowSummarizer(),
-            writer=FakeWriter(),
-        )
-        controller.start_batch(tmp_path, [LengthTarget.from_ratio(10)], config)
+        controller = self._controller(summarizer=SlowSummarizer())
+        controller.start_batch(tmp_path, [X10], config)
         controller.cancel_active()
         qtbot.wait_until(lambda: not controller.is_running(), timeout=5000)
+
+    def test_start_youtube_runs_and_finishes(self, tmp_path, config, qtbot):
+        def fake_fetch(url, *, language="en", cancel_event=None, folder=None, on_throttle=None):
+            return TranscriptResult(
+                video_id="dQw4W9WgXcQ", title="Test Video",
+                text="hello world\n", language_code="en", generated=False,
+            )
+
+        controller = self._controller(youtube_fetcher=fake_fetch)
+        stages = []
+        outcomes = []
+        summaries = []
+        controller.stage.connect(stages.append)
+        controller.item_logged.connect(outcomes.append)
+        controller.finished_batch.connect(summaries.append)
+
+        controller.start_youtube(
+            tmp_path, "https://youtu.be/dQw4W9WgXcQ", [X10], config
+        )
+        qtbot.wait_until(lambda: not controller.is_running(), timeout=10000)
+
+        assert any("Fetching transcript" in s for s in stages)
+        assert [o.status for o in outcomes] == [BatchItemStatus.SUCCEEDED]
+        assert summaries[0].succeeded == 1
+        assert (tmp_path / "Test Video.10x.md").exists()
+
+    def test_start_url_uses_web_fetcher_and_config_exa_key(self, tmp_path, config, qtbot):
+        seen = {}
+
+        def fake_web(url, *, cancel_event=None, exa_key="", on_stage=None):
+            seen["url"] = url
+            seen["exa_key"] = exa_key
+            return PageResult(title="A Page", text="words on the page\n")
+
+        controller = self._controller(web_fetcher=fake_web)
+        keyed = make_config()
+        keyed = config.__class__(**{**config.__dict__, "exa_api_key": "exa-k"})
+        controller.start_url(tmp_path, "https://example.com/a", [X10], keyed)
+        qtbot.wait_until(lambda: not controller.is_running(), timeout=10000)
+
+        assert seen == {"url": "https://example.com/a", "exa_key": "exa-k"}
+        assert (tmp_path / "A Page.txt").exists()
+        assert (tmp_path / "A Page.10x.md").exists()
