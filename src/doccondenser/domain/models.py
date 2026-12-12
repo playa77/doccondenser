@@ -14,6 +14,54 @@ class CompressionRatio(IntEnum):
     X20 = 20
 
 
+class LengthKind(StrEnum):
+    RATIO = "ratio"
+    WORDS = "words"
+
+
+_ALLOWED_RATIOS = frozenset({5, 10, 20})
+_WORDS_MIN = 20
+_WORDS_MAX = 10_000
+
+
+@dataclass(frozen=True)
+class LengthTarget:
+    """One output length: a compression ratio or an absolute visible-word count.
+
+    Ratios are the classic 5x/10x/20x selectors; word targets summarize to a
+    fixed size regardless of source length. The ``tag`` is the filename and
+    log suffix (``5x`` / ``300w``).
+    """
+
+    kind: LengthKind
+    value: int
+
+    @classmethod
+    def from_ratio(cls, ratio: int) -> "LengthTarget":
+        if ratio not in _ALLOWED_RATIOS:
+            raise ValueError(f"ratio must be one of 5, 10, 20 (got {ratio!r}).")
+        return cls(LengthKind.RATIO, ratio)
+
+    @classmethod
+    def from_words(cls, words: int) -> "LengthTarget":
+        if not _WORDS_MIN <= words <= _WORDS_MAX:
+            raise ValueError(
+                f"word target must be between {_WORDS_MIN} and {_WORDS_MAX} "
+                f"(got {words!r})."
+            )
+        return cls(LengthKind.WORDS, words)
+
+    def target_words(self, source_words: int) -> int:
+        """Visible words the summary must aim for, with the 10-word floor."""
+        if self.kind is LengthKind.RATIO:
+            return max(10, round(source_words / self.value))
+        return max(10, self.value)
+
+    @property
+    def tag(self) -> str:
+        return f"{self.value}x" if self.kind is LengthKind.RATIO else f"{self.value}w"
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     id: ProviderId
