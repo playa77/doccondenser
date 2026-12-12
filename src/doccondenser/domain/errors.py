@@ -43,3 +43,7 @@ class OutputWriteError(DocCondenserError):
 
 class TranscriptFetchError(DocCondenserError):
     """Failed to fetch a YouTube transcript (disabled captions, throttle, …)."""
+
+
+class WebFetchError(DocCondenserError):
+    """Failed to fetch a web page (bad URL, throttle, unsupported content)."""

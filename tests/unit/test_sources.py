@@ -110,3 +110,123 @@ class TestOutputPolicies:
         today = date.today().isoformat()
         assert path == tmp_path / f"{today}-001.md"
         assert policy.skip_if_exists is False
+
+
+class TestUrlSource:
+    def _adapter(self, tmp_path, fetcher, stages=None):
+        from doccondenser.sources.adapters import UrlSource
+
+        return UrlSource(
+            fetcher,
+            OutputWriter(),
+            VisibleWordCounter(),
+            tmp_path,
+            "https://docs.example.org/page",
+            on_stage=(stages.append if stages is not None else None),
+        )
+
+    def test_fetches_saves_and_materializes(self, tmp_path):
+        from doccondenser.web.fetcher import PageResult
+
+        stages = []
+
+        def fake_fetch(url, *, cancel_event=None, exa_key="", on_stage=None):
+            return PageResult(title="My Page Title", text="page words here\n")
+
+        material = self._adapter(tmp_path, fake_fetch, stages).materialize(CANCEL)
+        assert material.kind is SourceKind.URL
+        assert material.display_name == "My Page Title"
+        assert material.local_path == tmp_path / "My Page Title.txt"
+        assert (tmp_path / "My Page Title.txt").read_text("utf-8") == "page words here\n"
+        assert material.plain_text == "page words here\n"
+        assert material.visible_words == 3
+        assert any("My Page Title.txt saved" in s for s in stages)
+
+    def test_reuses_existing_txt(self, tmp_path):
+        from doccondenser.web.fetcher import PageResult
+
+        (tmp_path / "My Page Title.txt").write_text("cached page words", "utf-8")
+        stages = []
+        fetched = []
+
+        def fake_fetch(url, *, cancel_event=None, exa_key="", on_stage=None):
+            fetched.append(url)
+            return PageResult(title="My Page Title", text="fresh words that lose")
+
+        material = self._adapter(tmp_path, fake_fetch, stages).materialize(CANCEL)
+        assert fetched == ["https://docs.example.org/page"]  # one request
+        assert material.plain_text == "cached page words"
+        assert any("Reusing existing page text" in s for s in stages)
+
+    def test_title_fallback_uses_domain(self, tmp_path):
+        from doccondenser.web.fetcher import PageResult
+
+        def fake_fetch(url, *, cancel_event=None, exa_key="", on_stage=None):
+            return PageResult(title="", text="words\n")
+
+        material = self._adapter(tmp_path, fake_fetch).materialize(CANCEL)
+        assert material.display_name == "docs.example.org"
+        assert (tmp_path / "docs.example.org.txt").exists()
+
+
+class TestYouTubeSource:
+    def _adapter(self, tmp_path, fetcher, stages=None):
+        from doccondenser.sources.adapters import YouTubeSource
+
+        return YouTubeSource(
+            fetcher,
+            OutputWriter(),
+            VisibleWordCounter(),
+            tmp_path,
+            "https://youtu.be/dQw4w9WgXcQ",
+            on_stage=(stages.append if stages is not None else None),
+        )
+
+    @staticmethod
+    def _result(**overrides):
+        from doccondenser.youtube.fetcher import TranscriptResult
+
+        base = dict(
+            video_id="dQw4W9WgXcQ",
+            title="Test Video",
+            text="hello world. more words\n",
+            language_code="en",
+            generated=False,
+        )
+        base.update(overrides)
+        return TranscriptResult(**base)
+
+    def test_fetches_saves_and_materializes(self, tmp_path):
+        stages = []
+
+        def fake_fetch(url, *, language="en", cancel_event=None, folder=None, on_throttle=None):
+            return self._result()
+
+        material = self._adapter(tmp_path, fake_fetch, stages).materialize(CANCEL)
+        assert material.kind is SourceKind.YOUTUBE
+        assert material.display_name == "Test Video"
+        assert material.local_path == tmp_path / "Test Video.txt"
+        assert (tmp_path / "Test Video.txt").exists()
+        assert any("Test Video.txt saved" in s for s in stages)
+        assert any("Fetching transcript" in s for s in stages)
+
+    def test_reused_transcript_not_rewritten(self, tmp_path):
+        stages = []
+
+        def fake_fetch(url, *, language="en", cancel_event=None, folder=None, on_throttle=None):
+            return self._result(reused=True, text="cached transcript words\n")
+
+        material = self._adapter(tmp_path, fake_fetch, stages).materialize(CANCEL)
+        assert not (tmp_path / "Test Video.txt").exists()
+        assert material.plain_text == "cached transcript words\n"
+        assert any("Reusing existing transcript" in s for s in stages)
+
+    def test_throttle_stage_forwarded(self, tmp_path):
+        stages = []
+
+        def fake_fetch(url, *, language="en", cancel_event=None, folder=None, on_throttle=None):
+            on_throttle(10, 1, 3)
+            return self._result()
+
+        self._adapter(tmp_path, fake_fetch, stages).materialize(CANCEL)
+        assert any("Throttled" in s and "10s" in s for s in stages)
