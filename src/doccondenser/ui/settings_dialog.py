@@ -121,6 +121,7 @@ class SettingsDialog(QDialog):
                 # provider keeps its own ID (namespaces differ per gateway).
                 model_id=active_model if pid == provider_id else original.model_id,
             )
+        current_exa = self._config.exa_api_key
         candidate = AppConfig(
             schema_version=self._config.schema_version,
             active_provider=provider_id,
@@ -132,6 +133,13 @@ class SettingsDialog(QDialog):
             context_window_tokens=self._context_tokens.value(),
             request_timeout_sec=self._timeout.value(),
             providers=providers,
+            # Fields this dialog does not edit are passed through unchanged
+            # (saving Settings must never reset them).
+            last_youtube_url=self._config.last_youtube_url,
+            last_words_target=self._config.last_words_target,
+            last_web_url=self._config.last_web_url,
+            exa_api_key=current_exa,
+            hermes_command=self._config.hermes_command,
         )
         try:
             ConfigStore().validate(candidate)

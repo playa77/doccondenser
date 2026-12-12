@@ -282,7 +282,117 @@ class TestYoutubeSourceMode:
         qtbot.wait_until(lambda: widget(window, "btn_youtube").isEnabled(), timeout=10000)
 
 
+class TestWordsTargetMode:
+    def test_widgets_exist_and_default_off(self, window_factory, config):
+        window = window_factory(config)
+        widget(window, "chk_words")
+        spin = widget(window, "spin_words")
+        assert not widget(window, "chk_words").isChecked()
+        assert 20 <= spin.minimum() and spin.maximum() >= 10000
+
+    def test_checked_words_target_reaches_controller(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_paste(ctrl, folder, text, targets, cfg):
+            calls.append(list(targets))
+
+        monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()  # uncheck the default 10x
+        widget(window, "chk_words").click()
+        widget(window, "spin_words").setValue(300)
+        widget(window, "paste_area").setPlainText("pasted content words")
+        widget(window, "btn_paste").click()
+        assert [t.tag for t in calls[0]] == ["300w"]
+
+    def test_words_target_combines_with_ratios(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_paste(ctrl, folder, text, targets, cfg):
+            calls.append(list(targets))
+
+        monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()  # uncheck the default 10x
+        widget(window, "ratio_5").click()
+        widget(window, "chk_words").click()
+        widget(window, "spin_words").setValue(450)
+        widget(window, "paste_area").setPlainText("pasted content words")
+        widget(window, "btn_paste").click()
+        assert [t.tag for t in calls[0]] == ["5x", "450w"]
+
+    def test_unchecked_words_not_included(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_paste(ctrl, folder, text, targets, cfg):
+            calls.append(list(targets))
+
+        monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "paste_area").setPlainText("pasted content words")
+        widget(window, "btn_paste").click()
+        assert [t.tag for t in calls[0]] == ["10x"]  # default ratio only
+
+    def test_words_choice_persists(self, window_factory, config, tmp_path):
+        window = window_factory(config)
+        widget(window, "chk_words").click()
+        widget(window, "spin_words").setValue(450)
+        reloaded = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded.last_words_target == 450
+        window2 = MainWindow(
+            ConfigStore(tmp_path / "config.json"),
+            make_controller(tmp_path / "docs"),
+            reloaded,
+        )
+        assert widget(window2, "chk_words").isChecked()
+        assert widget(window2, "spin_words").value() == 450
+
+    def test_unchecking_persists_zero(self, window_factory, config, tmp_path):
+        window = window_factory(config)
+        widget(window, "chk_words").click()  # on
+        widget(window, "chk_words").click()  # off again
+        reloaded = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded.last_words_target == 0
+
+    def test_nothing_selected_rejected(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        started = []
+        monkeypatch.setattr(
+            WorkerController, "start_paste", lambda *a, **k: started.append(1)
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()  # uncheck the only ratio
+        widget(window, "paste_area").setPlainText("pasted content words")
+        widget(window, "btn_paste").click()
+        assert started == []
+        assert "length target" in widget(window, "log").toPlainText()
+
+
 class TestSettingsDialog:
+    def test_preserves_unedited_v1_2_fields(self, config):
+        """Settings must pass through fields it does not edit (incl. last_youtube_url)."""
+        cfg = replace(
+            config,
+            last_youtube_url="https://youtu.be/abc12345678",
+            last_words_target=300,
+            last_web_url="https://example.com/a",
+            exa_api_key="exa-k",
+            hermes_command="/opt/hermes",
+        )
+        updated = SettingsDialog(cfg).get_updated_config()
+        assert updated.last_youtube_url == "https://youtu.be/abc12345678"
+        assert updated.last_words_target == 300
+        assert updated.last_web_url == "https://example.com/a"
+        assert updated.exa_api_key == "exa-k"
+        assert updated.hermes_command == "/opt/hermes"
+
     def test_round_trip_updates_config(self, config):
         dialog = SettingsDialog(config)
         dialog.findChild(QObject, "provider_combo").setCurrentIndex(1)  # opencode_go

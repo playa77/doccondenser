@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -97,6 +98,21 @@ class MainWindow(QMainWindow):
             checkbox.blockSignals(True)
             checkbox.setChecked(value in checked)
             checkbox.blockSignals(False)
+        self._words_check = QCheckBox("Target words:")
+        self._words_check.setObjectName("chk_words")
+        self._words_spin = QSpinBox()
+        self._words_spin.setObjectName("spin_words")
+        self._words_spin.setRange(20, 10000)
+        saved_words = self._config.last_words_target
+        # Block signals for the same half-built-tree reason as the ratios.
+        self._words_check.blockSignals(True)
+        self._words_spin.blockSignals(True)
+        self._words_check.setChecked(saved_words > 0)
+        self._words_spin.setValue(saved_words if saved_words > 0 else 300)
+        self._words_check.blockSignals(False)
+        self._words_spin.blockSignals(False)
+        ratio_row.addWidget(self._words_check)
+        ratio_row.addWidget(self._words_spin)
         ratio_row.addStretch(1)
         layout.addLayout(ratio_row)
 
@@ -157,6 +173,8 @@ class MainWindow(QMainWindow):
         self._paste_button.clicked.connect(self._on_start_paste)
         self._youtube_button.clicked.connect(self._on_start_youtube)
         self._youtube_url.editingFinished.connect(self._on_youtube_url_changed)
+        self._words_check.toggled.connect(self._on_words_toggled)
+        self._words_spin.valueChanged.connect(self._on_words_changed)
 
         self._controller.item_logged.connect(self._on_item_logged)
         self._controller.progress.connect(self._on_progress)
@@ -205,7 +223,21 @@ class MainWindow(QMainWindow):
         ]
 
     def _selected_targets(self) -> list[LengthTarget]:
-        return [_RATIOS[str(v)] for v in self._selected_ratios()]
+        targets = [_RATIOS[str(v)] for v in self._selected_ratios()]
+        if self._words_check.isChecked():
+            targets.append(LengthTarget.from_words(self._words_spin.value()))
+        return targets
+
+    def _on_words_toggled(self, checked: bool) -> None:
+        self._persist_words_target()
+
+    def _on_words_changed(self, value: int) -> None:
+        if self._words_check.isChecked():
+            self._persist_words_target()
+
+    def _persist_words_target(self) -> None:
+        value = self._words_spin.value() if self._words_check.isChecked() else 0
+        self._apply_config(replace(self._config, last_words_target=value))
 
     def _apply_config(self, config: AppConfig) -> None:
         """Persist a new config and notify the app-level secrets provider."""
@@ -235,6 +267,8 @@ class MainWindow(QMainWindow):
         for checkbox in self._ratio_checkboxes.values():
             checkbox.setEnabled(not running)
         self._cancel.setEnabled(running)
+        self._words_check.setEnabled(not running)
+        self._words_spin.setEnabled(not running)
 
     # -- slots ---------------------------------------------------------------
 
@@ -256,7 +290,7 @@ class MainWindow(QMainWindow):
             return
         targets = self._selected_targets()
         if not targets:
-            self._log_line("ERROR — select at least one compression ratio.")
+            self._log_line("ERROR — select at least one length target (ratio or word count).")
             return
         self._set_running(True)
         self._progress.setValue(0)
@@ -276,7 +310,7 @@ class MainWindow(QMainWindow):
             return
         targets = self._selected_targets()
         if not targets:
-            self._log_line("ERROR — select at least one compression ratio.")
+            self._log_line("ERROR — select at least one length target (ratio or word count).")
             return
         self._set_running(True)
         self._controller.start_paste(folder, text, targets, self._config)
@@ -335,7 +369,7 @@ class MainWindow(QMainWindow):
             return
         targets = self._selected_targets()
         if not targets:
-            self._log_line("ERROR — select at least one compression ratio.")
+            self._log_line("ERROR — select at least one length target (ratio or word count).")
             return
         self._apply_config(replace(self._config, last_youtube_url=url))
         self._set_running(True)

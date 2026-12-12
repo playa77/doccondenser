@@ -88,6 +88,11 @@ class AppConfig:
     # Persisted across restarts (v2 persistence): the last YouTube URL used
     # by the transcript source mode. Additive field; older files load with "".
     last_youtube_url: str = ""
+    # v1.2 additive fields: files written before v1.2 load with these defaults.
+    last_words_target: int = 0  # 0 = word-target unchecked; else the chosen count
+    last_web_url: str = ""
+    exa_api_key: str = ""
+    hermes_command: str = "hermes"
 
     def active_provider_config(self) -> ProviderConfig:
         return self.providers[self.active_provider]
