@@ -138,6 +138,29 @@ class BatchItemStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class SourceKind(StrEnum):
+    FILE = "file"
+    PASTE = "paste"
+    URL = "url"
+    YOUTUBE = "youtube"
+
+
+@dataclass(frozen=True)
+class SourceMaterial:
+    """One source turned into uniform input for every action (design §2.1).
+
+    ``local_path`` is the materialized file on disk — the original document
+    for files, a saved ``.txt`` for URL/YouTube, and ``None`` for pasted text
+    until an action that needs a file calls the paste adapter's save step.
+    """
+
+    kind: SourceKind
+    display_name: str
+    local_path: Path | None
+    plain_text: str
+    visible_words: int
+
+
 @dataclass(frozen=True)
 class BatchItemOutcome:
     source_name: str
