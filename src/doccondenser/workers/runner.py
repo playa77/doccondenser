@@ -21,6 +21,7 @@ from doccondenser.domain.models import (
     BatchSummary,
     CompressionRatio,
     ExtractionResult,
+    LengthTarget,
     SourceDocument,
     SummaryResult,
 )
@@ -185,7 +186,7 @@ class BatchWorker(QThread):
             result: SummaryResult = self._summarizer.summarize(
                 extraction.plain_text,
                 extraction.source_visible_words,
-                ratio,
+                LengthTarget.from_ratio(ratio.value),
                 self._config,
                 self._cancel,
             )
@@ -268,7 +269,9 @@ class PasteWorker(QThread):
                     raise CancelledError("Cancelled before write.")
                 try:
                     result = self._summarizer.summarize(
-                        self._text, source_words, ratio, self._config, self._cancel
+                        self._text, source_words,
+                        LengthTarget.from_ratio(ratio.value),
+                        self._config, self._cancel,
                     )
                     if self._cancel.is_set():
                         raise CancelledError("Cancelled before write.")

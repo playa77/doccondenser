@@ -17,6 +17,7 @@ from doccondenser.domain.errors import CancelledError, DocCondenserError
 from doccondenser.domain.models import (
     AppConfig,
     CompressionRatio,
+    LengthTarget,
     SummaryResult,
 )
 from doccondenser.text.word_counter import VisibleWordCounter
@@ -117,7 +118,11 @@ class YouTubeWorker(QThread):
             self.stage.emit(f"Summarizing at {ratio.value}x…")
             try:
                 summary = self._summarizer.summarize(
-                    result.text, source_words, ratio, self._config, self._cancel
+                    result.text,
+                    source_words,
+                    LengthTarget.from_ratio(ratio.value),
+                    self._config,
+                    self._cancel,
                 )
                 if self._cancel.is_set():
                     raise CancelledError("Cancelled before write.")

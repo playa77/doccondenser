@@ -10,7 +10,7 @@ from doccondenser.domain.errors import (
 )
 from doccondenser.domain.models import (
     AppConfig,
-    CompressionRatio,
+    LengthTarget,
     SummaryResult,
 )
 from doccondenser.llm.client import OpenAICompatClient, new_session_id
@@ -40,7 +40,7 @@ class SummarizationEngine:
         self,
         text: str,
         source_visible_words: int,
-        ratio: CompressionRatio,
+        target: LengthTarget,
         config: AppConfig,
         cancel_event: threading.Event,
     ) -> SummaryResult:
@@ -50,9 +50,15 @@ class SummarizationEngine:
         # One stable gateway session per summarization run (OpenCode Go
         # requires a stable per-conversation x-opencode-session).
         session_id = new_session_id()
-        target_words = max(10, round(source_visible_words / ratio.value))
+        target_words = target.target_words(source_visible_words)
+        # Chunk targets compress harder than the final target so the
+        # synthesis still has material to work with. For ratio targets this
+        # is exactly the previous max(2, ratio/2) behavior.
+        effective_ratio = max(1.0, source_visible_words / target_words)
+        sub_ratio = max(2.0, effective_ratio / 2)
         best_md, chunks_used = self._condense(
-            text, target_words, ratio, config, cancel_event, depth=0, session_id=session_id
+            text, target_words, sub_ratio, config, cancel_event,
+            depth=0, session_id=session_id,
         )
 
         best_delta = abs(self._words.count_markdown_words(best_md) - target_words)
@@ -93,7 +99,7 @@ class SummarizationEngine:
         self,
         text: str,
         target_words: int,
-        ratio: CompressionRatio,
+        sub_ratio: float,
         config: AppConfig,
         cancel_event: threading.Event,
         depth: int,
@@ -112,7 +118,7 @@ class SummarizationEngine:
         partials: list[str] = []
         for chunk, chunk_words in chunks:
             self._check_cancel(cancel_event)
-            chunk_target = max(40, round(chunk_words / max(2, ratio.value / 2)))
+            chunk_target = max(40, round(chunk_words / sub_ratio))
             partials.append(
                 self._call_llm(
                     config, cancel_event, _chunk_prompt(chunk_target), chunk, session_id
@@ -122,7 +128,7 @@ class SummarizationEngine:
         if self._estimate_tokens(combined) > safe_input_tokens:
             if depth < _MAX_RECURSION_DEPTH:
                 combined, _ = self._condense(
-                    combined, target_words, ratio, config, cancel_event,
+                    combined, target_words, sub_ratio, config, cancel_event,
                     depth + 1, session_id,
                 )
             else:  # pragma: no cover - converges far earlier in practice
