@@ -31,13 +31,13 @@ from doccondenser.domain.models import (
     BatchItemStatus,
     BatchSummary,
     LengthTarget,
-    SourceKind,
     SourceMaterial,
 )
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
 from doccondenser.hermes.collect import copy_report, extract_summary
 from doccondenser.hermes.prompts import (
+    KIND_NOTES,
     analysis_prompt,
     report_path_for,
     slugify,
@@ -45,14 +45,6 @@ from doccondenser.hermes.prompts import (
 from doccondenser.hermes.runner import HermesRunner, HermesRunSpec
 from doccondenser.sources.adapters import FileSource
 from doccondenser.sources.policies import FilePolicy
-
-_KIND_NOTES = {
-    SourceKind.FILE: "the original document file; read it with your "
-    "document-extraction tools if needed",
-    SourceKind.PASTE: "plain text saved from the paste area",
-    SourceKind.URL: "the fetched text of a web page",
-    SourceKind.YOUTUBE: "the video's transcript",
-}
 
 
 class SourceAdapter(Protocol):
@@ -407,7 +399,7 @@ class SourceRunWorker(QThread):
         slug = f"{slugify(stem)}-analysis"
         spec = HermesRunSpec(
             prompt=analysis_prompt(
-                Path(analysis_file), _KIND_NOTES[material.kind], slug
+                Path(analysis_file), KIND_NOTES[material.kind.value], slug
             ),
             slug=slug,
             label=f"analysis: {planned.source_name}",

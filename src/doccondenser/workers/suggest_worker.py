@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import threading
+from typing import Callable, Union
 
 from PySide6.QtCore import QThread, Signal
 
 from doccondenser.domain.errors import CancelledError, DocCondenserError
 from doccondenser.domain.models import AppConfig
+
+TextProvider = Union[str, Callable[[], str]]
 
 
 class SuggestWorker(QThread):
@@ -15,7 +18,7 @@ class SuggestWorker(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, text: str, config: AppConfig, engine) -> None:
+    def __init__(self, text: TextProvider, config: AppConfig, engine) -> None:
         super().__init__()
         self._text = text
         self._config = config
@@ -30,7 +33,8 @@ class SuggestWorker(QThread):
             self.cancelled.emit()
             return
         try:
-            questions = self._engine.suggest(self._text, self._config, self._cancel)
+            text = self._text() if callable(self._text) else self._text
+            questions = self._engine.suggest(text, self._config, self._cancel)
         except CancelledError:
             self.cancelled.emit()
         except DocCondenserError as exc:

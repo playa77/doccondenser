@@ -580,6 +580,79 @@ class TestAnalysisCheckbox:
         assert dialog.get_updated_config().hermes_command == "hermes"
 
 
+class TestResearchPanel:
+    def test_widgets_exist(self, window_factory, config):
+        window = window_factory(config)
+        for name in (
+            "research_source", "research_value", "btn_suggest",
+            "suggestions_box", "research_instructions", "btn_research",
+        ):
+            widget(window, name)
+
+    def test_suggest_uses_paste_area_for_paste_kind(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+        monkeypatch.setattr(
+            WorkerController,
+            "start_suggest_for",
+            lambda ctrl, kind, value, cfg: calls.append((kind, value)),
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "research_source").setCurrentIndex(1)  # Pasted text
+        widget(window, "paste_area").setPlainText("some pasted source words")
+        widget(window, "btn_suggest").click()
+        assert calls == [("paste", "some pasted source words")]
+
+    def test_suggest_success_fills_box(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        monkeypatch.setattr(
+            WorkerController, "start_suggest_for", lambda *a, **k: None
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "research_source").setCurrentIndex(1)
+        widget(window, "paste_area").setPlainText("words")
+        widget(window, "btn_suggest").click()
+        window._controller.suggest_succeeded.emit(["Q one?", "Q two?", "Q three?"])
+        text = widget(window, "suggestions_box").toPlainText()
+        assert "1. Q one?" in text and "3. Q three?" in text
+
+    def test_run_empty_instructions_rejected(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        started = []
+        monkeypatch.setattr(
+            WorkerController, "start_research", lambda *a, **k: started.append(1)
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "research_source").setCurrentIndex(1)
+        widget(window, "paste_area").setPlainText("words")
+        widget(window, "btn_research").click()
+        assert started == []
+        assert "instructions" in widget(window, "log").toPlainText()
+
+    def test_run_calls_controller_with_instructions(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+        monkeypatch.setattr(
+            WorkerController,
+            "start_research",
+            lambda ctrl, kind, value, instructions, folder, cfg: calls.append(
+                (kind, value, instructions, folder)
+            ),
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "research_source").setCurrentIndex(1)  # Pasted text
+        widget(window, "paste_area").setPlainText("pasted research source")
+        widget(window, "research_instructions").setText("Research the topic now")
+        widget(window, "btn_research").click()
+        assert calls == [
+            ("paste", "pasted research source", "Research the topic now", docs_folder)
+        ]
+
+
 class TestSettingsDialog:
     def test_preserves_unedited_v1_2_fields(self, config):
         """Settings must pass through fields it does not edit (incl. last_youtube_url)."""

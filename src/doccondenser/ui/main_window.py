@@ -22,14 +22,16 @@ from PySide6.QtWidgets import (
 )
 
 from doccondenser.config.store import ConfigStore
-from doccondenser.domain.errors import TranscriptFetchError
+from doccondenser.domain.errors import HermesRunError, TranscriptFetchError
+from doccondenser.hermes.runner import HermesRunner
+from doccondenser.ui.research_panel import ResearchPanel
+from doccondenser.ui.settings_dialog import SettingsDialog
 from doccondenser.domain.models import (
     AppConfig,
     BatchItemStatus,
     LengthTarget,
 )
 from doccondenser.youtube.fetcher import video_id_from
-from doccondenser.ui.settings_dialog import SettingsDialog
 from doccondenser.workers.runner import WorkerController
 
 _RATIOS: dict[str, LengthTarget] = {
@@ -184,6 +186,10 @@ class MainWindow(QMainWindow):
         web_layout.addLayout(web_row)
         layout.addWidget(web_group)
 
+        self._research_panel = ResearchPanel()
+        self._research_panel.setObjectName("research_panel")
+        layout.addWidget(self._research_panel)
+
         self._progress = QProgressBar()
         self._progress.setObjectName("progress")
         layout.addWidget(self._progress)
@@ -219,6 +225,15 @@ class MainWindow(QMainWindow):
         self._controller.transform_succeeded.connect(self._on_transform_succeeded)
         self._controller.transform_failed.connect(self._on_transform_failed)
         self._controller.transform_cancelled.connect(self._on_transform_cancelled)
+        self._controller.suggest_succeeded.connect(self._on_suggest_succeeded)
+        self._controller.suggest_failed.connect(self._on_suggest_failed)
+        self._controller.suggest_cancelled.connect(self._on_suggest_cancelled)
+        self._controller.research_stage.connect(self._log_line)
+        self._controller.research_succeeded.connect(self._on_research_succeeded)
+        self._controller.research_failed.connect(self._on_research_failed)
+        self._controller.research_cancelled.connect(self._on_research_cancelled)
+        self._research_panel.suggest_requested.connect(self._on_suggest_requested)
+        self._research_panel.run_requested.connect(self._on_run_requested)
 
         self._refresh_banner()
         self._set_running(False)
@@ -321,6 +336,7 @@ class MainWindow(QMainWindow):
         self._analysis_check.setEnabled(not running)
         self._translate_button.setEnabled(not running)
         self._polish_button.setEnabled(not running)
+        self._research_panel.set_buttons_enabled(not running)
 
     # -- slots ---------------------------------------------------------------
 
@@ -478,6 +494,91 @@ class MainWindow(QMainWindow):
     def _on_transform_cancelled(self) -> None:
         self._log_line("CANCELLED — transform aborted")
         self._set_running(False)
+
+    # -- deep research ---------------------------------------------------------
+
+    def _on_suggest_cancelled(self) -> None:
+        self._log_line("CANCELLED — suggestions aborted")
+        self._set_running(False)
+
+    def _on_research_cancelled(self) -> None:
+        self._log_line("CANCELLED — research aborted")
+        self._set_running(False)
+
+    def _on_suggest_requested(self, kind: str, value: str) -> None:
+        if not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return
+        resolved = self._resolve_research_source(kind, value)
+        if resolved is None:
+            return  # the error was logged
+        self._log_line("Suggesting research topics…")
+        self._set_running(True)
+        self._controller.start_suggest_for(kind, resolved, self._config)
+
+    def _on_suggest_succeeded(self, questions: list) -> None:
+        self._research_panel.show_suggestions(questions)
+        self._log_line(
+            "Topics suggested — pick one, refine the instructions, then "
+            "Run Deep Research."
+        )
+        self._set_running(False)
+
+    def _on_suggest_failed(self, message: str) -> None:
+        self._log_line(f"ERROR — {message}")
+        self._set_running(False)
+
+    def _on_run_requested(self, kind: str, value: str, instructions: str) -> None:
+        folder = self._current_folder()
+        if folder is None:
+            self._log_line("ERROR — select a valid folder first.")
+            return
+        if not instructions:
+            self._log_line("ERROR — enter your research instructions first.")
+            return
+        try:
+            HermesRunner(self._config.hermes_command).resolve()
+        except HermesRunError as exc:
+            self._log_line(f"ERROR — {exc}")
+            return
+        resolved = self._resolve_research_source(kind, value)
+        if resolved is None:
+            return  # the error was logged
+        self._set_running(True)
+        self._controller.start_research(
+            kind, resolved, instructions, folder, self._config
+        )
+
+    def _on_research_succeeded(self, report_path: str, copy_path: str) -> None:
+        self._log_line(f"Research complete — report tree: {report_path}")
+        self._log_line(f"Report copy: {copy_path}")
+        self._set_running(False)
+
+    def _on_research_failed(self, message: str) -> None:
+        self._log_line(f"ERROR — {message}")
+        self._set_running(False)
+
+    def _resolve_research_source(self, kind: str, value: str) -> str | None:
+        """Validate the research source for ``kind``; log errors, return text.
+
+        For "paste" the value comes from the paste area, not the panel field.
+        """
+        if kind == "paste":
+            text = self._paste_area.toPlainText()
+            if not text.strip():
+                self._log_line("ERROR — paste area is empty.")
+                return None
+            return text
+        if kind == "file":
+            if not value or not Path(value).is_file():
+                self._log_line("ERROR — choose an existing document file first.")
+                return None
+            return value
+        parsed = urllib.parse.urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            self._log_line("ERROR — enter a full http(s) URL.")
+            return None
+        return value
 
     def _on_open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)

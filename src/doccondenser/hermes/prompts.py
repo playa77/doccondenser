@@ -29,6 +29,15 @@ def report_path_for(slug: str) -> Path:
     return Path.home() / "RESEARCH" / slug / "08_report" / "report.md"
 
 
+KIND_NOTES: dict[str, str] = {
+    "file": "the original document file; read it with your "
+    "document-extraction tools if needed",
+    "paste": "plain text saved from the paste area",
+    "url": "the fetched text of a web page",
+    "youtube": "the video's transcript",
+}
+
+
 def analysis_prompt(source_path: Path, kind_note: str, slug: str) -> str:
     """Brief the intelligence-analysis skill on one source document."""
     report = report_path_for(slug)
