@@ -104,7 +104,7 @@ class SourceDocument:
 @dataclass(frozen=True)
 class ScanResult:
     folder: Path
-    ratio: CompressionRatio
+    target: LengthTarget
     pending: list[SourceDocument]
     skipped_existing: list[SourceDocument]
 

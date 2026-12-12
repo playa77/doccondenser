@@ -15,6 +15,7 @@ from doccondenser.domain.models import (
     BatchItemStatus,
     CompressionRatio,
     ExtractionResult,
+    LengthTarget,
     ScanResult,
     SourceDocument,
     SummaryResult,
@@ -25,7 +26,7 @@ from doccondenser.workers.runner import BatchWorker, PasteWorker, WorkerControll
 from tests.unit.test_summarizer import make_config
 
 
-def make_doc(folder: Path, name: str, ratio: CompressionRatio) -> SourceDocument:
+def make_doc(folder: Path, name: str, target: LengthTarget) -> SourceDocument:
     source = folder / name
     if not source.exists():
         source.write_text("words", encoding="utf-8")
@@ -33,7 +34,7 @@ def make_doc(folder: Path, name: str, ratio: CompressionRatio) -> SourceDocument
         source_path=source,
         stem=source.stem,
         extension=source.suffix,
-        target_path=folder / f"{source.stem}.{ratio.value}x.md",
+        target_path=folder / f"{source.stem}.{target.tag}.md",
     )
 
 
@@ -43,11 +44,11 @@ class FakeScanner:
     def __init__(self, pending, skipped=()):
         self.pending, self.skipped = list(pending), list(skipped)
 
-    def scan(self, folder, ratio):
+    def scan(self, folder, target):
         def build(item):
-            return item if isinstance(item, SourceDocument) else make_doc(folder, item, ratio)
+            return item if isinstance(item, SourceDocument) else make_doc(folder, item, target)
 
-        return ScanResult(folder, ratio, [build(d) for d in self.pending],
+        return ScanResult(folder, target, [build(d) for d in self.pending],
                           [build(d) for d in self.skipped])
 
 
@@ -243,7 +244,7 @@ class TestBatchWorker:
 
     def test_same_stem_second_format_skipped_mid_batch(self, tmp_path, config):
         """DD-06: book.pdf + book.epub → first processed wins, second skipped."""
-        txt_doc = make_doc(tmp_path, "a.txt", CompressionRatio.X10)   # target a.10x.md
+        txt_doc = make_doc(tmp_path, "a.txt", LengthTarget.from_ratio(10))  # target a.10x.md
         epub_doc = SourceDocument(
             source_path=tmp_path / "a.epub",
             stem="a",

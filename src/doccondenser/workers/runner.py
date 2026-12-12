@@ -85,7 +85,9 @@ class BatchWorker(QThread):
             plan: list[tuple[SourceDocument, CompressionRatio]] = []
             for ratio in self._ratios:
                 self._check_cancel()
-                scan = self._scanner.scan(self._folder, ratio)
+                scan = self._scanner.scan(
+                    self._folder, LengthTarget.from_ratio(ratio.value)
+                )
                 total_found += len(scan.pending) + len(scan.skipped_existing)
                 for document in scan.skipped_existing:
                     skipped += 1
