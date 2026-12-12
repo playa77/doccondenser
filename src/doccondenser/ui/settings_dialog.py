@@ -97,6 +97,10 @@ class SettingsDialog(QDialog):
         self._exa_key.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow("Exa API key (web retrieval):", self._exa_key)
 
+        self._hermes_command = QLineEdit(config.hermes_command or "hermes")
+        self._hermes_command.setObjectName("hermes_command")
+        form.addRow("Hermes CLI command (analysis/research):", self._hermes_command)
+
         self._warning = QLabel("")
         self._warning.setWordWrap(True)
         self._warning.setStyleSheet("color: #b06000;")
@@ -144,7 +148,7 @@ class SettingsDialog(QDialog):
             last_words_target=self._config.last_words_target,
             last_web_url=self._config.last_web_url,
             exa_api_key=current_exa,
-            hermes_command=self._config.hermes_command,
+            hermes_command=self._hermes_command.text().strip() or "hermes",
         )
         try:
             ConfigStore().validate(candidate)

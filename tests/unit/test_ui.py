@@ -240,7 +240,7 @@ class TestYoutubeSourceMode:
     ):
         calls = []
 
-        def fake_start_youtube(ctrl, folder, url, targets, cfg):
+        def fake_start_youtube(ctrl, folder, url, targets, cfg, analysis=False):
             calls.append((folder, url, list(targets), cfg))
 
         monkeypatch.setattr(WorkerController, "start_youtube", fake_start_youtube)
@@ -295,7 +295,7 @@ class TestWordsTargetMode:
     ):
         calls = []
 
-        def fake_start_paste(ctrl, folder, text, targets, cfg):
+        def fake_start_paste(ctrl, folder, text, targets, cfg, analysis=False):
             calls.append(list(targets))
 
         monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
@@ -312,7 +312,7 @@ class TestWordsTargetMode:
     ):
         calls = []
 
-        def fake_start_paste(ctrl, folder, text, targets, cfg):
+        def fake_start_paste(ctrl, folder, text, targets, cfg, analysis=False):
             calls.append(list(targets))
 
         monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
@@ -330,7 +330,7 @@ class TestWordsTargetMode:
     ):
         calls = []
 
-        def fake_start_paste(ctrl, folder, text, targets, cfg):
+        def fake_start_paste(ctrl, folder, text, targets, cfg, analysis=False):
             calls.append(list(targets))
 
         monkeypatch.setattr(WorkerController, "start_paste", fake_start_paste)
@@ -400,7 +400,7 @@ class TestUrlSourceMode:
     ):
         calls = []
 
-        def fake_start_url(ctrl, folder, url, targets, cfg):
+        def fake_start_url(ctrl, folder, url, targets, cfg, analysis=False):
             calls.append((folder, url, [t.tag for t in targets]))
 
         monkeypatch.setattr(WorkerController, "start_url", fake_start_url)
@@ -514,6 +514,70 @@ class TestTransformButtons:
         window._controller.transform_failed.emit("boom")
         assert "ERROR — boom" in widget(window, "log").toPlainText()
         assert widget(window, "btn_polish").isEnabled()
+
+
+class TestAnalysisCheckbox:
+    def test_widget_exists(self, window_factory, config):
+        window = window_factory(config)
+        widget(window, "chk_analysis")
+        assert not widget(window, "chk_analysis").isChecked()
+
+    def test_analysis_flag_reaches_controller(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_batch(ctrl, folder, targets, cfg, analysis=False):
+            calls.append(analysis)
+
+        monkeypatch.setattr(WorkerController, "start_batch", fake_start_batch)
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()  # uncheck → analysis-only run
+        widget(window, "chk_analysis").click()
+        widget(window, "btn_start").click()
+        assert calls == [True]
+
+    def test_analysis_only_skips_api_key_check(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        calls = []
+
+        def fake_start_batch(ctrl, folder, targets, cfg, analysis=False):
+            calls.append(analysis)
+
+        monkeypatch.setattr(WorkerController, "start_batch", fake_start_batch)
+        # No API key configured — analysis runs through Hermes, not the app key.
+        window = window_factory(config, last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()
+        widget(window, "chk_analysis").click()
+        widget(window, "btn_start").click()
+        assert calls == [True]
+
+    def test_no_targets_and_no_analysis_rejected(
+        self, window_factory, config, docs_folder, monkeypatch
+    ):
+        started = []
+        monkeypatch.setattr(
+            WorkerController, "start_batch", lambda *a, **k: started.append(1)
+        )
+        window = window_factory(with_key(config), last_folder=str(docs_folder))
+        widget(window, "ratio_10").click()
+        widget(window, "btn_start").click()
+        assert started == []
+        assert "analysis" in widget(window, "log").toPlainText()
+
+    def test_hermes_command_settings_row(self, config):
+        dialog = SettingsDialog(config)
+        field = dialog.findChild(QObject, "hermes_command")
+        assert field is not None
+        assert field.text() == "hermes"
+        field.setText("/opt/hermes")
+        assert dialog.get_updated_config().hermes_command == "/opt/hermes"
+
+    def test_hermes_command_blank_falls_back_to_default(self, config):
+        dialog = SettingsDialog(config)
+        dialog.findChild(QObject, "hermes_command").setText("")
+        assert dialog.get_updated_config().hermes_command == "hermes"
 
 
 class TestSettingsDialog:

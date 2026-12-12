@@ -114,6 +114,9 @@ class MainWindow(QMainWindow):
         self._words_spin.blockSignals(False)
         ratio_row.addWidget(self._words_check)
         ratio_row.addWidget(self._words_spin)
+        self._analysis_check = QCheckBox("Intelligence analysis")
+        self._analysis_check.setObjectName("chk_analysis")
+        ratio_row.addWidget(self._analysis_check)
         ratio_row.addStretch(1)
         layout.addLayout(ratio_row)
 
@@ -249,6 +252,29 @@ class MainWindow(QMainWindow):
             targets.append(LengthTarget.from_words(self._words_spin.value()))
         return targets
 
+    def _analysis_requested(self) -> bool:
+        return self._analysis_check.isChecked()
+
+    def _check_run_preconditions(
+        self, targets: list[LengthTarget], analysis: bool
+    ) -> bool:
+        """Shared validation for every summarize run. Logs the error itself."""
+        if not targets and not analysis:
+            self._log_line(
+                "ERROR — select at least one length target "
+                "(ratio or word count) or enable Intelligence analysis."
+            )
+            return False
+        if targets and not self._config.active_provider_config().api_key.strip():
+            self._log_line("ERROR — no API key configured. Open Settings.")
+            return False
+        if analysis:
+            self._log_line(
+                "Analysis enabled: each source runs one Hermes session "
+                "(minutes per source). Cancel is available."
+            )
+        return True
+
     def _on_words_toggled(self, checked: bool) -> None:
         self._persist_words_target()
 
@@ -292,6 +318,7 @@ class MainWindow(QMainWindow):
         self._cancel.setEnabled(running)
         self._words_check.setEnabled(not running)
         self._words_spin.setEnabled(not running)
+        self._analysis_check.setEnabled(not running)
         self._translate_button.setEnabled(not running)
         self._polish_button.setEnabled(not running)
 
@@ -310,16 +337,13 @@ class MainWindow(QMainWindow):
         if folder is None:
             self._log_line("ERROR — select a valid folder first.")
             return
-        if not self._config.active_provider_config().api_key.strip():
-            self._log_line("ERROR — no API key configured. Open Settings.")
-            return
         targets = self._selected_targets()
-        if not targets:
-            self._log_line("ERROR — select at least one length target (ratio or word count).")
+        analysis = self._analysis_requested()
+        if not self._check_run_preconditions(targets, analysis):
             return
         self._set_running(True)
         self._progress.setValue(0)
-        self._controller.start_batch(folder, targets, self._config)
+        self._controller.start_batch(folder, targets, self._config, analysis=analysis)
 
     def _on_start_paste(self) -> None:
         folder = self._current_folder()
@@ -334,11 +358,11 @@ class MainWindow(QMainWindow):
             self._log_line("ERROR — paste area is empty.")
             return
         targets = self._selected_targets()
-        if not targets:
-            self._log_line("ERROR — select at least one length target (ratio or word count).")
+        analysis = self._analysis_requested()
+        if not self._check_run_preconditions(targets, analysis):
             return
         self._set_running(True)
-        self._controller.start_paste(folder, text, targets, self._config)
+        self._controller.start_paste(folder, text, targets, self._config, analysis=analysis)
 
     def _on_item_logged(self, outcome) -> None:
         status_word = {
@@ -381,12 +405,12 @@ class MainWindow(QMainWindow):
             self._log_line(f"ERROR — {exc}")
             return
         targets = self._selected_targets()
-        if not targets:
-            self._log_line("ERROR — select at least one length target (ratio or word count).")
+        analysis = self._analysis_requested()
+        if not self._check_run_preconditions(targets, analysis):
             return
         self._apply_config(replace(self._config, last_youtube_url=url))
         self._set_running(True)
-        self._controller.start_youtube(folder, url, targets, self._config)
+        self._controller.start_youtube(folder, url, targets, self._config, analysis=analysis)
 
     def _on_youtube_url_changed(self) -> None:
         url = self._youtube_url.text().strip()
@@ -407,12 +431,12 @@ class MainWindow(QMainWindow):
             self._log_line("ERROR — enter a full http(s) URL.")
             return
         targets = self._selected_targets()
-        if not targets:
-            self._log_line("ERROR — select at least one length target (ratio or word count).")
+        analysis = self._analysis_requested()
+        if not self._check_run_preconditions(targets, analysis):
             return
         self._apply_config(replace(self._config, last_web_url=url))
         self._set_running(True)
-        self._controller.start_url(folder, url, targets, self._config)
+        self._controller.start_url(folder, url, targets, self._config, analysis=analysis)
 
     def _on_web_url_changed(self) -> None:
         url = self._web_url.text().strip()

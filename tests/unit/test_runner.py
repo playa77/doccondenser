@@ -11,10 +11,12 @@ import pytest
 
 from doccondenser.domain.errors import (
     ExtractionError,
+    HermesRunError,
     LlmApiError,
     LlmAuthError,
     OutputWriteError,
 )
+from doccondenser.hermes.runner import HermesRunResult
 from doccondenser.domain.models import (
     BatchItemStatus,
     ExtractionResult,
@@ -66,6 +68,12 @@ class FakeScanner:
 
         return ScanResult(folder, target, [build(d) for d in self.pending],
                           [build(d) for d in self.skipped])
+
+    def scan_all(self, folder):
+        def to_path(item):
+            return item.source_path if isinstance(item, SourceDocument) else folder / item
+
+        return [to_path(d) for d in self.pending]
 
 
 class FakeExtractor:
@@ -604,3 +612,170 @@ class TestWorkerController:
         assert seen == {"url": "https://example.com/a", "exa_key": "exa-k"}
         assert (tmp_path / "A Page.txt").exists()
         assert (tmp_path / "A Page.10x.md").exists()
+
+
+class FakeHermesRunner:
+    """Test double for HermesRunner: scripts report creation or failure."""
+
+    def __init__(self, command):
+        self.command = command
+        self.runs = []
+
+    def resolve(self):
+        if self.command == "missing":
+            raise HermesRunError("Hermes CLI 'missing' not found on PATH")
+        return "/fake/hermes"
+
+    def run(self, spec, cancel_event, on_line):
+        self.runs.append(spec)
+        if self.command == "fail":
+            return HermesRunResult(ok=False, error="Hermes exited with code 1")
+        if self.command == "cancel":
+            return HermesRunResult(ok=False, error="Cancelled", cancelled=True)
+        on_line("working in the child session")
+        spec.report_path.parent.mkdir(parents=True, exist_ok=True)
+        spec.report_path.write_text(
+            "# Report\n\n## Bottom line\n\nThe judgment text here.\n", encoding="utf-8"
+        )
+        return HermesRunResult(ok=True)
+
+
+def make_analysis_worker(tmp_path, config, runner, plan=None, targets=None,
+                         run_analysis=True, scanner=None):
+    return SourceRunWorker(
+        folder=tmp_path,
+        config=config,
+        summarizer=FakeSummarizer(),
+        writer=FakeWriter(),
+        plan=plan,
+        scan_job=BatchScanJob(
+            scanner=scanner or FakeScanner(["a.txt"]),
+            extractor=FakeExtractor(),
+            targets=targets if targets is not None else [],
+        ) if plan is None else None,
+        run_analysis=run_analysis,
+        hermes_runner_factory=lambda command: runner,
+    )
+
+
+class TestAnalysisIntegration:
+    def test_analysis_success_copies_report_and_logs_bottom_line(self, tmp_path, config):
+        runner = FakeHermesRunner("ok")
+        worker = make_analysis_worker(tmp_path, config, runner)
+        rec = Recording(worker)
+        worker.run()
+
+        assert (tmp_path / "a.analysis.md").exists()
+        assert any("The judgment text here." in s for s in rec.stages)
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.SUCCEEDED]
+        assert "analysis report" in rec.outcomes[0].message
+        assert len(runner.runs) == 1
+        assert "intelligence-analysis skill" in runner.runs[0].prompt
+        assert runner.runs[0].slug == "a-analysis"
+
+    def test_analysis_skips_existing_copy(self, tmp_path, config):
+        (tmp_path / "a.txt").write_text("words", encoding="utf-8")
+        (tmp_path / "a.analysis.md").write_text("old analysis", encoding="utf-8")
+        runner = FakeHermesRunner("ok")
+        worker = make_analysis_worker(tmp_path, config, runner)
+        rec = Recording(worker)
+        worker.run()
+
+        assert runner.runs == []
+        assert [o.status for o in rec.outcomes] == [BatchItemStatus.SKIPPED]
+        assert (tmp_path / "a.analysis.md").read_text(encoding="utf-8") == "old analysis"
+
+    def test_analysis_dedupes_across_targets(self, tmp_path, config):
+        runner = FakeHermesRunner("ok")
+        worker = make_analysis_worker(
+            tmp_path, config, runner, targets=[X5, X10]
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert len(runner.runs) == 1  # one Hermes session, not one per target
+        statuses = [o.status for o in rec.outcomes]
+        assert statuses.count(BatchItemStatus.SUCCEEDED) == 3  # 1 analysis + 2 summaries
+        assert (tmp_path / "a.5x.md").exists()
+        assert (tmp_path / "a.10x.md").exists()
+
+    def test_missing_cli_fails_source_and_run_continues(self, tmp_path, config):
+        runner = FakeHermesRunner("missing")
+        worker = make_analysis_worker(
+            tmp_path, config, runner, targets=[X10], scanner=FakeScanner(["a.txt", "b.txt"])
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        statuses = [o.status for o in rec.outcomes]
+        assert statuses.count(BatchItemStatus.FAILED) >= 1  # analysis failures
+        assert statuses.count(BatchItemStatus.SUCCEEDED) == 2  # summaries still ran
+        assert rec.fatal == []
+
+    def test_analysis_failure_fails_source_not_run(self, tmp_path, config):
+        runner = FakeHermesRunner("fail")
+        worker = make_analysis_worker(tmp_path, config, runner, targets=[X10])
+        rec = Recording(worker)
+        worker.run()
+
+        statuses = [o.status for o in rec.outcomes]
+        assert BatchItemStatus.FAILED in statuses
+        assert BatchItemStatus.SUCCEEDED in statuses  # the summary still succeeded
+        assert not (tmp_path / "a.analysis.md").exists()
+
+    def test_cancel_during_analysis_stops_run(self, tmp_path, config):
+        runner = FakeHermesRunner("cancel")
+        worker = make_analysis_worker(tmp_path, config, runner, targets=[X10])
+        rec = Recording(worker)
+        worker.run()
+
+        assert rec.summaries[0].cancelled is True
+        assert not (tmp_path / "a.10x.md").exists()  # never reached summaries
+
+    def test_paste_analysis_saves_source_txt_first(self, tmp_path, config):
+        from datetime import date
+
+        runner = FakeHermesRunner("ok")
+        plan = [
+            PlannedSource(
+                PasteSource("pasted words to analyze", VisibleWordCounter()),
+                DailyPolicy(),
+                [],
+                source_name="pasted text",
+            )
+        ]
+        worker = make_analysis_worker(tmp_path, config, runner, plan=plan)
+        worker.run()
+
+        today = date.today().isoformat()
+        assert (tmp_path / f"{today}-001.txt").exists()
+        assert (tmp_path / f"{today}-001.analysis.md").exists()
+
+    def test_analysis_only_folder_run_uses_scan_all(self, tmp_path, config):
+        (tmp_path / "one.txt").write_text("words", encoding="utf-8")
+        (tmp_path / "two.txt").write_text("more", encoding="utf-8")
+
+        class ScanAllScanner(FakeScanner):
+            def scan(self, folder, target):
+                raise AssertionError("scan() must not be called for analysis-only")
+
+            def scan_all(self, folder):
+                from doccondenser.files.scanner import is_self_generated
+
+                return sorted(
+                    p for p in Path(folder).iterdir()
+                    if p.is_file() and p.suffix == ".txt"
+                    and not is_self_generated(p.name)
+                )
+
+        runner = FakeHermesRunner("ok")
+        worker = make_analysis_worker(
+            tmp_path, config, runner, targets=[], scanner=ScanAllScanner([])
+        )
+        rec = Recording(worker)
+        worker.run()
+
+        assert len(runner.runs) == 2
+        assert (tmp_path / "one.analysis.md").exists()
+        assert (tmp_path / "two.analysis.md").exists()
+        assert rec.summaries[0].succeeded == 2

@@ -78,7 +78,11 @@ class WorkerController(QObject):
             raise RuntimeError("A worker is already active; cancel it first.")
 
     def start_batch(
-        self, folder: Path, targets: list[LengthTarget], config: AppConfig
+        self,
+        folder: Path,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
     ) -> SourceRunWorker:
         self._ensure_idle()
         worker = SourceRunWorker(
@@ -91,11 +95,17 @@ class WorkerController(QObject):
                 extractor=self._extractor,
                 targets=list(targets),
             ),
+            run_analysis=analysis,
         )
         return self._track(worker)
 
     def start_paste(
-        self, folder: Path, text: str, targets: list[LengthTarget], config: AppConfig
+        self,
+        folder: Path,
+        text: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
     ) -> SourceRunWorker:
         plan = [
             PlannedSource(
@@ -105,10 +115,15 @@ class WorkerController(QObject):
                 source_name="pasted text",
             )
         ]
-        return self._start_plan(folder, plan, config)
+        return self._start_plan(folder, plan, config, analysis=analysis)
 
     def start_youtube(
-        self, folder: Path, url: str, targets: list[LengthTarget], config: AppConfig
+        self,
+        folder: Path,
+        url: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
     ) -> SourceRunWorker:
         plan = [
             PlannedSource(
@@ -124,10 +139,15 @@ class WorkerController(QObject):
                 source_name=url,
             )
         ]
-        return self._start_plan(folder, plan, config)
+        return self._start_plan(folder, plan, config, analysis=analysis)
 
     def start_url(
-        self, folder: Path, url: str, targets: list[LengthTarget], config: AppConfig
+        self,
+        folder: Path,
+        url: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
     ) -> SourceRunWorker:
         plan = [
             PlannedSource(
@@ -144,10 +164,14 @@ class WorkerController(QObject):
                 source_name=url,
             )
         ]
-        return self._start_plan(folder, plan, config)
+        return self._start_plan(folder, plan, config, analysis=analysis)
 
     def _start_plan(
-        self, folder: Path, plan: list[PlannedSource], config: AppConfig
+        self,
+        folder: Path,
+        plan: list[PlannedSource],
+        config: AppConfig,
+        analysis: bool = False,
     ) -> SourceRunWorker:
         self._ensure_idle()
         worker = SourceRunWorker(
@@ -156,6 +180,7 @@ class WorkerController(QObject):
             summarizer=self._summarizer,
             writer=self._writer,
             plan=plan,
+            run_analysis=analysis,
         )
         return self._track(worker)
 

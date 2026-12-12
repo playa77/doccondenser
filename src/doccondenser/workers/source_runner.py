@@ -22,6 +22,7 @@ from PySide6.QtCore import QThread, Signal
 from doccondenser.domain.errors import (
     CancelledError,
     DocCondenserError,
+    HermesRunError,
     LlmAuthError,
 )
 from doccondenser.domain.models import (
@@ -30,12 +31,28 @@ from doccondenser.domain.models import (
     BatchItemStatus,
     BatchSummary,
     LengthTarget,
+    SourceKind,
     SourceMaterial,
 )
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.scanner import DirectoryScanner
+from doccondenser.hermes.collect import copy_report, extract_summary
+from doccondenser.hermes.prompts import (
+    analysis_prompt,
+    report_path_for,
+    slugify,
+)
+from doccondenser.hermes.runner import HermesRunner, HermesRunSpec
 from doccondenser.sources.adapters import FileSource
 from doccondenser.sources.policies import FilePolicy
+
+_KIND_NOTES = {
+    SourceKind.FILE: "the original document file; read it with your "
+    "document-extraction tools if needed",
+    SourceKind.PASTE: "plain text saved from the paste area",
+    SourceKind.URL: "the fetched text of a web page",
+    SourceKind.YOUTUBE: "the video's transcript",
+}
 
 
 class SourceAdapter(Protocol):
@@ -91,6 +108,8 @@ class SourceRunWorker(QThread):
         writer,
         plan: list[PlannedSource] | None = None,
         scan_job: BatchScanJob | None = None,
+        run_analysis: bool = False,
+        hermes_runner_factory=None,
     ) -> None:
         super().__init__()
         self._folder = Path(folder)
@@ -99,6 +118,9 @@ class SourceRunWorker(QThread):
         self._writer = writer
         self._plan = list(plan or [])
         self._scan_job = scan_job
+        self._run_analysis = run_analysis
+        self._hermes_runner_factory = hermes_runner_factory or HermesRunner
+        self._analyzed: set[str] = set()
         self._cancel = threading.Event()
 
     def request_cancel(self) -> None:
@@ -118,30 +140,44 @@ class SourceRunWorker(QThread):
 
             plan = list(self._plan)
             if self._scan_job is not None:
-                for target in self._scan_job.targets:
-                    self._check_cancel()
-                    scan = self._scan_job.scanner.scan(self._folder, target)
-                    total_found += len(scan.pending) + len(scan.skipped_existing)
-                    for document in scan.skipped_existing:
-                        skipped += 1
-                        self.item_logged.emit(
-                            self._outcome(
-                                document.source_path.name,
-                                document.target_path.name,
-                                BatchItemStatus.SKIPPED,
-                                "summary already exists",
-                                target,
+                if self._scan_job.targets:
+                    for target in self._scan_job.targets:
+                        self._check_cancel()
+                        scan = self._scan_job.scanner.scan(self._folder, target)
+                        total_found += len(scan.pending) + len(scan.skipped_existing)
+                        for document in scan.skipped_existing:
+                            skipped += 1
+                            self.item_logged.emit(
+                                self._outcome(
+                                    document.source_path.name,
+                                    document.target_path.name,
+                                    BatchItemStatus.SKIPPED,
+                                    "summary already exists",
+                                    target,
+                                )
                             )
-                        )
-                    for document in scan.pending:
+                        for document in scan.pending:
+                            plan.append(
+                                PlannedSource(
+                                    FileSource(
+                                        self._scan_job.extractor, document.source_path
+                                    ),
+                                    FilePolicy(),
+                                    [target],
+                                    source_name=document.source_path.name,
+                                )
+                            )
+                elif self._run_analysis:
+                    # Analysis-only folder run: every summarizable source,
+                    # no length targets, no per-target skip logic.
+                    for path in self._scan_job.scanner.scan_all(self._folder):
+                        total_found += 1
                         plan.append(
                             PlannedSource(
-                                FileSource(
-                                    self._scan_job.extractor, document.source_path
-                                ),
+                                FileSource(self._scan_job.extractor, path),
                                 FilePolicy(),
-                                [target],
-                                source_name=document.source_path.name,
+                                [],
+                                source_name=path.name,
                             )
                         )
             else:
@@ -173,6 +209,31 @@ class SourceRunWorker(QThread):
                     done += len(planned.targets)
                     self.progress.emit(done, total_steps)
                     continue
+
+                if self._run_analysis:
+                    self._check_cancel()
+                    analysis_key = (
+                        str(material.local_path)
+                        if material.local_path is not None
+                        else planned.source_name
+                    )
+                    if analysis_key not in self._analyzed:
+                        self._analyzed.add(analysis_key)
+                        analysis_outcome = self._analyze_source(planned, material)
+                        if analysis_outcome is None:
+                            self.finished_batch.emit(
+                                BatchSummary(
+                                    total_found, succeeded, skipped, failed, True
+                                )
+                            )
+                            return
+                        self.item_logged.emit(analysis_outcome)
+                        if analysis_outcome.status is BatchItemStatus.SUCCEEDED:
+                            succeeded += 1
+                        elif analysis_outcome.status is BatchItemStatus.FAILED:
+                            failed += 1
+                        elif analysis_outcome.status is BatchItemStatus.SKIPPED:
+                            skipped += 1
 
                 for target in planned.targets:
                     self._check_cancel()
@@ -308,6 +369,95 @@ class SourceRunWorker(QThread):
             self.finished_batch.emit(BatchSummary(0, 0, 0, 0, False))
 
     # -- helpers -------------------------------------------------------------
+
+    def _analyze_source(
+        self, planned: PlannedSource, material: SourceMaterial
+    ) -> BatchItemOutcome | None:
+        """Run one Hermes intelligence-analysis session on this source.
+
+        Returns the outcome, or ``None`` when the run was cancelled.
+        """
+        analysis_file = material.local_path
+        if analysis_file is None:
+            # Pasted text: give the child a document to read (daily .txt).
+            save = getattr(planned.adapter, "save_source_copy", None)
+            if save is not None:
+                analysis_file = save(self._folder, self._writer)
+        if analysis_file is None:  # pragma: no cover - adapters all provide one
+            return self._analysis_outcome(
+                planned, "", BatchItemStatus.FAILED, "no source file to analyze"
+            )
+
+        stem = Path(analysis_file).stem
+        dest = self._folder / f"{stem}.analysis.md"
+        if dest.exists():
+            return self._analysis_outcome(
+                planned, dest.name, BatchItemStatus.SKIPPED, "analysis already exists"
+            )
+        try:
+            runner = self._hermes_runner_factory(self._config.hermes_command)
+            runner.resolve()
+        except HermesRunError as exc:
+            return self._analysis_outcome(planned, "", BatchItemStatus.FAILED, str(exc))
+
+        self.stage.emit(
+            f"analysis: running a Hermes session for {planned.source_name} — "
+            "this can take minutes; Cancel stops it"
+        )
+        slug = f"{slugify(stem)}-analysis"
+        spec = HermesRunSpec(
+            prompt=analysis_prompt(
+                Path(analysis_file), _KIND_NOTES[material.kind], slug
+            ),
+            slug=slug,
+            label=f"analysis: {planned.source_name}",
+            report_path=report_path_for(slug),
+        )
+        try:
+            result = runner.run(
+                spec, self._cancel,
+                lambda line: self.stage.emit(f"analysis: {line}"),
+            )
+        except CancelledError:
+            return None
+        if result.cancelled:
+            return None
+        if not result.ok:
+            return self._analysis_outcome(
+                planned, dest.name, BatchItemStatus.FAILED, result.error
+            )
+
+        copy_report(spec.report_path, self._folder, dest.name, self._writer)
+        bottom_line = extract_summary(spec.report_path.read_text(encoding="utf-8"))
+        self.stage.emit(
+            f"analysis: bottom line — {bottom_line}"
+            if bottom_line
+            else "analysis: report complete"
+        )
+        return self._analysis_outcome(
+            planned,
+            dest.name,
+            BatchItemStatus.SUCCEEDED,
+            f"analysis report — {spec.report_path}",
+        )
+
+    @staticmethod
+    def _analysis_outcome(
+        planned: PlannedSource,
+        target_name: str,
+        status: BatchItemStatus,
+        message: str,
+    ) -> BatchItemOutcome:
+        return BatchItemOutcome(
+            source_name=planned.source_name,
+            target_name=target_name,
+            status=status,
+            message=message,
+            actual_visible_words=None,
+            target_visible_words=None,
+            within_tolerance=None,
+            tag=None,
+        )
 
     @staticmethod
     def _outcome(
