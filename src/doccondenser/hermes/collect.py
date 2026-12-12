@@ -8,7 +8,9 @@ from pathlib import Path
 from doccondenser.files.writer import OutputWriter
 
 _SUMMARY_HEADING_RE = re.compile(
-    r"^#{1,3}\s*(Bottom line|Executive summary)\s*$", re.IGNORECASE | re.MULTILINE
+    # The installed skills number their report sections ("## 1. Bottom line").
+    r"^#{1,3}\s*(?:\d+[.)]?\s+)?(Bottom line|Executive summary)\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _NEXT_HEADING_RE = re.compile(r"^#{1,3}\s", re.MULTILINE)
 

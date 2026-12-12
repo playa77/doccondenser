@@ -17,6 +17,24 @@ class TestCopyReport:
 
 
 class TestExtractSummary:
+    def test_numbered_section_headings(self):
+        """The installed skill numbers its report sections (live spike finding).
+
+        Junk text BEFORE the heading proves the heading path is taken — the
+        first-paragraph fallback would return the junk.
+        """
+        report = (
+            "Junk metadata paragraph before any heading.\n\n"
+            "## 1. Bottom line\n\n"
+            "The real numbered judgment.\n\n"
+            "## 2. The question\n\nlater"
+        )
+        assert extract_summary(report) == "The real numbered judgment."
+
+    def test_numbered_executive_summary_heading(self):
+        report = "Junk first.\n\n## 2. Executive summary\n\nThe exec text.\n\n## 3. X\n\n"
+        assert extract_summary(report) == "The exec text."
+
     def test_bottom_line_section(self):
         report = (
             "# Intel Report\n\n"
