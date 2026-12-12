@@ -47,3 +47,7 @@ class TranscriptFetchError(DocCondenserError):
 
 class WebFetchError(DocCondenserError):
     """Failed to fetch a web page (bad URL, throttle, unsupported content)."""
+
+
+class HermesRunError(DocCondenserError):
+    """Failed to launch or complete a Hermes child session (CLI missing, exit, no report)."""
