@@ -23,7 +23,10 @@ from doccondenser.domain.errors import CancelledError, WebFetchError
 from doccondenser.youtube.fetcher import USER_AGENT, _cancellable_sleep
 
 RETRY_WAITS = (10, 30)  # bounded backoff before attempt 2 and 3; never a loop
+EXA_RETRY_WAITS = (10,)  # one bounded retry on Exa throttle, then direct fallback
 REQUEST_TIMEOUT = 30
+EXA_CONTENTS_URL = "https://api.exa.ai/contents"
+EXA_MAX_CHARS = 200_000
 
 _HEADERS = {
     "User-Agent": USER_AGENT,
@@ -51,14 +54,72 @@ def fetch_page(
 ) -> PageResult:
     """Fetch one web page politely and extract its visible text.
 
-    Exa contents retrieval is used when ``exa_key`` is set (wired in a later
-    task); the direct HTTP path below is the default and the fallback.
+    When an Exa API key is configured, page text comes from Exa's contents
+    endpoint first (clean text, handles JavaScript-rendered pages and PDFs);
+    any Exa failure falls back to the direct HTTP path below.
     """
     url = url.strip()
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise WebFetchError(f"not a valid http(s) URL: {url!r}")
 
+    if exa_key.strip():
+        result = _fetch_via_exa(url, exa_key.strip(), cancel_event, on_stage)
+        if result is not None:
+            return result
+
+    return _fetch_direct(url, cancel_event)
+
+
+def _fetch_via_exa(
+    url: str,
+    exa_key: str,
+    cancel_event: threading.Event | None,
+    on_stage: Callable[[str], None] | None,
+) -> PageResult | None:
+    """Exa contents retrieval; ``None`` means "fall back to direct fetch"."""
+    _check_cancel(cancel_event)
+    payload = {"urls": [url], "text": {"max_characters": EXA_MAX_CHARS}}
+    headers = {"x-api-key": exa_key}
+    attempts = len(EXA_RETRY_WAITS) + 1
+    for attempt in range(attempts):
+        try:
+            with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
+                response = client.post(EXA_CONTENTS_URL, json=payload, headers=headers)
+        except (httpx.TimeoutException, httpx.RequestError) as exc:
+            _note(on_stage, f"Exa retrieval failed ({exc}); trying direct fetch")
+            return None
+        status = response.status_code
+        if status == 429 or 500 <= status <= 599:
+            if attempt < attempts - 1:
+                _cancellable_sleep(EXA_RETRY_WAITS[attempt], cancel_event)
+                continue
+            _note(
+                on_stage, f"Exa retrieval failed (HTTP {status}); trying direct fetch"
+            )
+            return None
+        if not 200 <= status < 300:
+            _note(
+                on_stage, f"Exa retrieval failed (HTTP {status}); trying direct fetch"
+            )
+            return None
+        try:
+            results = response.json().get("results") or []
+        except ValueError:
+            _note(on_stage, "Exa returned a malformed payload; trying direct fetch")
+            return None
+        if not results or not (results[0].get("text") or "").strip():
+            _note(on_stage, "Exa returned no content; trying direct fetch")
+            return None
+        item = results[0]
+        return PageResult(
+            title=(item.get("title") or "").strip(),
+            text=item["text"].strip() + "\n",
+        )
+    return None  # pragma: no cover
+
+
+def _fetch_direct(url: str, cancel_event: threading.Event | None) -> PageResult:
     _check_cancel(cancel_event)
     attempts = len(RETRY_WAITS) + 1
     for attempt in range(attempts):
@@ -81,8 +142,14 @@ def fetch_page(
             continue
         if not 200 <= status < 300:
             raise WebFetchError(f"page fetch failed (HTTP {status}) for {url}")
+        parsed = urllib.parse.urlparse(url)
         return _extract(response, parsed, url)
     raise WebFetchError(f"page fetch failed for {url}")  # pragma: no cover
+
+
+def _note(on_stage: Callable[[str], None] | None, message: str) -> None:
+    if on_stage is not None:
+        on_stage(message)
 
 
 def _extract(

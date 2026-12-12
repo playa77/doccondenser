@@ -144,3 +144,75 @@ class TestPageResult:
     def test_shape(self):
         result = PageResult(title="t", text="body")
         assert (result.title, result.text) == ("t", "body")
+
+
+EXA_URL = "https://api.exa.ai/contents"
+
+
+class TestExaRetrieval:
+    """Exa contents is used when a key is configured; direct is the fallback."""
+
+    @respx.mock
+    def test_exa_used_when_key_configured(self):
+        exa = respx.post(EXA_URL).respond(
+            200, json={"results": [{"title": "Exa Title", "text": "clean page text"}]}
+        )
+        direct = respx.get(URL)
+        result = fetch_page(URL, cancel_event=threading.Event(), exa_key="exa-k")
+        assert exa.call_count == 1
+        assert direct.call_count == 0
+        assert result.text == "clean page text\n"
+        assert result.title == "Exa Title"
+        assert exa.calls[0].request.headers["x-api-key"] == "exa-k"
+
+    @respx.mock
+    def test_exa_failure_falls_back_to_direct(self):
+        respx.post(EXA_URL).respond(500)
+        direct = respx.get(URL).respond(
+            200, text=HTML, headers={"content-type": "text/html"}
+        )
+        stages = []
+        result = fetch_page(
+            URL, cancel_event=threading.Event(), exa_key="exa-k", on_stage=stages.append
+        )
+        assert direct.call_count == 1
+        assert "First paragraph" in result.text
+        assert any("Exa retrieval failed" in s for s in stages)
+
+    @respx.mock
+    def test_exa_empty_results_fall_back(self):
+        respx.post(EXA_URL).respond(200, json={"results": []})
+        direct = respx.get(URL).respond(
+            200, text=HTML, headers={"content-type": "text/html"}
+        )
+        result = fetch_page(URL, cancel_event=threading.Event(), exa_key="exa-k")
+        assert direct.call_count == 1
+        assert "First paragraph" in result.text
+
+    @respx.mock
+    def test_exa_throttle_retried_once_then_falls_back(self, monkeypatch):
+        fast_sleep(monkeypatch)
+        exa = respx.post(EXA_URL)
+        exa.side_effect = [httpx.Response(429), httpx.Response(429)]
+        respx.get(URL).respond(200, text=HTML, headers={"content-type": "text/html"})
+        result = fetch_page(URL, cancel_event=threading.Event(), exa_key="exa-k")
+        assert exa.call_count == 2  # one bounded retry, then fallback
+        assert "First paragraph" in result.text
+
+    @respx.mock
+    def test_no_key_means_direct_only(self):
+        exa = respx.post(EXA_URL)
+        direct = respx.get(URL).respond(
+            200, text=HTML, headers={"content-type": "text/html"}
+        )
+        fetch_page(URL, cancel_event=threading.Event())
+        assert exa.call_count == 0
+        assert direct.call_count == 1
+
+    @respx.mock
+    def test_cancel_during_exa_backoff_raises(self):
+        cancel = threading.Event()
+        cancel.set()
+        respx.post(EXA_URL).respond(429)
+        with pytest.raises(CancelledError):
+            fetch_page(URL, cancel_event=cancel, exa_key="exa-k")
