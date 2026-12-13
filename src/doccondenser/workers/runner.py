@@ -1,319 +1,70 @@
-"""Sequential QThread workers (tech spec §8.11; FR-10, C-06; v2 multi-ratio)."""
+"""WorkerController: owns at most one SourceRunWorker (C-06; design §2.1).
 
+The controller is a thin facade: each start_* method builds a
+:class:`PlannedSource` (or a batch scan job) and hands it to the unified
+worker; signals are re-broadcast once for every mode.
+"""
+
+import threading
 from pathlib import Path
-from threading import Event
 
 from PySide6.QtCore import QObject, QThread, Signal
 
 from doccondenser.config.store import ConfigStore
-from doccondenser.domain.errors import (
-    CancelledError,
-    DocCondenserError,
-    ExtractionError,
-    LlmApiError,
-    LlmAuthError,
-    OutputWriteError,
-)
 from doccondenser.domain.models import (
     AppConfig,
     BatchItemOutcome,
-    BatchItemStatus,
     BatchSummary,
-    CompressionRatio,
-    ExtractionResult,
-    SourceDocument,
-    SummaryResult,
+    LengthTarget,
 )
-from doccondenser.files.extractor import DocumentExtractor
-from doccondenser.files.scanner import DirectoryScanner
-from doccondenser.files.writer import OutputWriter
-from doccondenser.text.word_counter import VisibleWordCounter
+from doccondenser.engine.transformer import TransformEngine
+from doccondenser.engine.suggest import SuggestEngine
+from doccondenser.sources.adapters import PasteSource, UrlSource, YouTubeSource
+from doccondenser.sources.policies import DailyPolicy, StemPolicy
+from doccondenser.web.fetcher import fetch_page
+from doccondenser.workers.source_runner import (
+    BatchScanJob,
+    PlannedSource,
+    SourceRunWorker,
+)
+from doccondenser.workers.research_worker import ResearchRequest, ResearchWorker
+from doccondenser.workers.suggest_worker import SuggestWorker, TextProvider
+from doccondenser.workers.transform_worker import TextTransformWorker
 from doccondenser.youtube.fetcher import fetch_transcript
-from doccondenser.youtube.worker import YouTubeWorker
-
-
-class BatchWorker(QThread):
-    """Processes one folder at every selected ratio, strictly sequentially (C-06).
-
-    For each selected ratio (in order), sources whose ``<stem>.<ratio>x.md``
-    already exists are skipped (FR-05); every other supported source is
-    extracted, summarized at that ratio, and written (FR-04).
-    """
-
-    progress = Signal(int, int)
-    item_logged = Signal(BatchItemOutcome)
-    finished_batch = Signal(BatchSummary)
-    fatal_error = Signal(str)
-
-    def __init__(
-        self,
-        folder: Path,
-        ratios: list[CompressionRatio],
-        config: AppConfig,
-        scanner: DirectoryScanner,
-        extractor: DocumentExtractor,
-        summarizer,
-        writer: OutputWriter,
-    ) -> None:
-        super().__init__()
-        self._folder = Path(folder)
-        self._ratios = list(ratios)
-        self._config = config
-        self._scanner = scanner
-        self._extractor = extractor
-        self._summarizer = summarizer
-        self._writer = writer
-        self._cancel = Event()
-
-    def request_cancel(self) -> None:
-        self._cancel.set()
-
-    @property
-    def cancel_event(self) -> Event:
-        return self._cancel
-
-    def run(self) -> None:
-        total_found = succeeded = failed = skipped = 0
-        try:
-            if self._cancel.is_set():
-                self.finished_batch.emit(BatchSummary(0, 0, 0, 0, True))
-                return
-
-            # Scan every selected ratio up-front: one cheap pass per ratio,
-            # so the progress bar spans the whole multi-ratio run.
-            plan: list[tuple[SourceDocument, CompressionRatio]] = []
-            for ratio in self._ratios:
-                self._check_cancel()
-                scan = self._scanner.scan(self._folder, ratio)
-                total_found += len(scan.pending) + len(scan.skipped_existing)
-                for document in scan.skipped_existing:
-                    skipped += 1
-                    self.item_logged.emit(self._skipped(document, ratio))
-                for document in scan.pending:
-                    plan.append((document, ratio))
-
-            done = 0
-            for document, ratio in plan:
-                self._check_cancel()
-                if document.target_path.exists():
-                    # Another source with the same stem was summarized earlier
-                    # in this same run (DD-06: first format wins).
-                    skipped += 1
-                    self.item_logged.emit(self._skipped(document, ratio))
-                    continue
-                try:
-                    outcome = self._process_document(document, ratio)
-                except LlmAuthError as exc:
-                    # Fail fast: halt the run to avoid burning guaranteed-bad
-                    # requests (design §9).
-                    self.fatal_error.emit(str(exc))
-                    self.item_logged.emit(self._failed(document, ratio, str(exc)))
-                    self.finished_batch.emit(
-                        BatchSummary(total_found, succeeded, skipped, failed + 1, False)
-                    )
-                    return
-                self.item_logged.emit(outcome)
-                done += 1
-                self.progress.emit(done, len(plan))
-                if outcome.status == BatchItemStatus.SUCCEEDED:
-                    succeeded += 1
-                elif outcome.status == BatchItemStatus.FAILED:
-                    failed += 1
-                elif outcome.status == BatchItemStatus.CANCELLED:
-                    self.finished_batch.emit(
-                        BatchSummary(total_found, succeeded, skipped, failed, True)
-                    )
-                    return
-
-            self.finished_batch.emit(
-                BatchSummary(
-                    total_found=total_found,
-                    succeeded=succeeded,
-                    skipped=skipped,
-                    failed=failed,
-                    cancelled=False,
-                )
-            )
-        except CancelledError:
-            # Real counts: files completed before the cancel are work done.
-            self.finished_batch.emit(
-                BatchSummary(total_found, succeeded, skipped, failed, True)
-            )
-        except Exception as exc:
-            # A scan/read crash (e.g. network share vanished) must never wedge
-            # the UI: report fatal and re-enable controls.
-            self.fatal_error.emit(f"Scan failed: {exc}")
-            self.finished_batch.emit(BatchSummary(0, 0, 0, 0, False))
-
-    # -- helpers -------------------------------------------------------------
-
-    @staticmethod
-    def _skipped(document, ratio: CompressionRatio) -> BatchItemOutcome:
-        return BatchItemOutcome(
-            source_name=document.source_path.name,
-            target_name=document.target_path.name,
-            status=BatchItemStatus.SKIPPED,
-            message="summary already exists",
-            actual_visible_words=None,
-            target_visible_words=None,
-            within_tolerance=None,
-            ratio=ratio.value,
-        )
-
-    @staticmethod
-    def _failed(document, ratio: CompressionRatio, message: str) -> BatchItemOutcome:
-        return BatchItemOutcome(
-            source_name=document.source_path.name,
-            target_name=document.target_path.name,
-            status=BatchItemStatus.FAILED,
-            message=message,
-            actual_visible_words=None,
-            target_visible_words=None,
-            within_tolerance=None,
-            ratio=ratio.value,
-        )
-
-    def _check_cancel(self) -> None:
-        if self._cancel.is_set():
-            raise CancelledError("Batch cancelled.")
-
-    def _process_document(
-        self, document: SourceDocument, ratio: CompressionRatio
-    ) -> BatchItemOutcome:
-        try:
-            extraction: ExtractionResult = self._extractor.extract(document.source_path)
-            result: SummaryResult = self._summarizer.summarize(
-                extraction.plain_text,
-                extraction.source_visible_words,
-                ratio,
-                self._config,
-                self._cancel,
-            )
-            self._writer.write_markdown(document.target_path, result.markdown_content)
-        except CancelledError:
-            return BatchItemOutcome(
-                source_name=document.source_path.name,
-                target_name=document.target_path.name,
-                status=BatchItemStatus.CANCELLED,
-                message="cancelled before completion",
-                actual_visible_words=None,
-                target_visible_words=None,
-                within_tolerance=None,
-                ratio=ratio.value,
-            )
-        except LlmAuthError:
-            raise  # propagates to run(): emits fatal_error and halts the run
-        except (ExtractionError, LlmApiError, OutputWriteError, DocCondenserError) as exc:
-            return self._failed(document, ratio, str(exc))
-        except Exception as exc:  # defensive: never crash the run
-            return self._failed(document, ratio, f"unexpected error: {exc}")
-
-        message = (
-            f"{result.actual_visible_words}w / target {result.target_visible_words}w"
-        )
-        if not result.within_tolerance:
-            message += " (warning: ratio off-target)"
-        return BatchItemOutcome(
-            source_name=document.source_path.name,
-            target_name=document.target_path.name,
-            status=BatchItemStatus.SUCCEEDED,
-            message=message,
-            actual_visible_words=result.actual_visible_words,
-            target_visible_words=result.target_visible_words,
-            within_tolerance=result.within_tolerance,
-            ratio=ratio.value,
-        )
-
-
-class PasteWorker(QThread):
-    """Summarizes pasted text at every selected ratio, one daily-numbered
-    file per ratio (FR-09); paste filenames carry no ratio, so the daily
-    counter sequences the per-ratio files."""
-
-    succeeded = Signal(str, SummaryResult)
-    failed = Signal(str)
-    cancelled = Signal()
-
-    def __init__(
-        self,
-        folder: Path,
-        pasted_text: str,
-        ratios: list[CompressionRatio],
-        config: AppConfig,
-        word_counter: VisibleWordCounter,
-        summarizer,
-        writer: OutputWriter,
-    ) -> None:
-        super().__init__()
-        self._folder = Path(folder)
-        self._text = pasted_text
-        self._ratios = list(ratios)
-        self._config = config
-        self._word_counter = word_counter
-        self._summarizer = summarizer
-        self._writer = writer
-        self._cancel = Event()
-
-    def request_cancel(self) -> None:
-        self._cancel.set()
-
-    def run(self) -> None:
-        if self._cancel.is_set():
-            self.cancelled.emit()
-            return
-        try:
-            source_words = self._word_counter.count_plain_words(self._text)
-            for ratio in self._ratios:
-                if self._cancel.is_set():
-                    raise CancelledError("Cancelled before write.")
-                try:
-                    result = self._summarizer.summarize(
-                        self._text, source_words, ratio, self._config, self._cancel
-                    )
-                    if self._cancel.is_set():
-                        raise CancelledError("Cancelled before write.")
-                    target_path = self._writer.next_paste_path(self._folder)
-                    self._writer.write_markdown(target_path, result.markdown_content)
-                except CancelledError:
-                    raise
-                except DocCondenserError as exc:
-                    self.failed.emit(str(exc))  # per-ratio failure; keep going
-                except Exception as exc:  # defensive
-                    self.failed.emit(f"unexpected error: {exc}")
-                else:
-                    self.succeeded.emit(str(target_path), result)
-        except CancelledError:
-            self.cancelled.emit()
-        except Exception as exc:  # defensive: errors outside the per-ratio loop
-            self.failed.emit(f"unexpected error: {exc}")
 
 
 class WorkerController(QObject):
     """Owns at most one active worker (C-06) and re-broadcasts its signals."""
 
-    progress = Signal(int, int)
+    stage = Signal(str)
     item_logged = Signal(BatchItemOutcome)
+    progress = Signal(int, int)
     finished_batch = Signal(BatchSummary)
     fatal_error = Signal(str)
-    paste_succeeded = Signal(str, SummaryResult)
-    paste_failed = Signal(str)
-    paste_cancelled = Signal()
-    youtube_stage = Signal(str)
-    youtube_transcript_saved = Signal(str)
-    youtube_succeeded = Signal(str, SummaryResult)
-    youtube_failed = Signal(str)
-    youtube_cancelled = Signal()
-    youtube_finished = Signal()  # re-broadcast of the worker thread finishing
+    transform_succeeded = Signal(object)  # TransformResult
+    transform_failed = Signal(str)
+    transform_cancelled = Signal()
+    suggest_succeeded = Signal(list)
+    suggest_failed = Signal(str)
+    suggest_cancelled = Signal()
+    research_stage = Signal(str)
+    research_succeeded = Signal(str, str)  # report_path, copy_path
+    research_failed = Signal(str)
+    research_cancelled = Signal()
 
     def __init__(
         self,
-        scanner: DirectoryScanner,
-        extractor: DocumentExtractor,
-        word_counter: VisibleWordCounter,
+        scanner,
+        extractor,
+        word_counter,
         summarizer,
-        writer: OutputWriter,
+        writer,
         config_store: ConfigStore | None = None,
         youtube_fetcher=None,
+        web_fetcher=None,
+        transformer: TransformEngine | None = None,
+        suggester: SuggestEngine | None = None,
+        hermes_runner_factory=None,
     ) -> None:
         super().__init__()
         self._scanner = scanner
@@ -323,97 +74,243 @@ class WorkerController(QObject):
         self._writer = writer
         self._config_store = config_store
         self._youtube_fetcher = youtube_fetcher or fetch_transcript
+        self._web_fetcher = web_fetcher or fetch_page
+        self._transformer = transformer
+        self._suggester = suggester
+        self._hermes_runner_factory = hermes_runner_factory
         self._worker: QThread | None = None
 
     def is_running(self) -> bool:
         worker = self._worker
         return (
             worker is not None
-            and isinstance(worker, (BatchWorker, PasteWorker, YouTubeWorker))
+            and isinstance(worker, QThread)
             and worker.isRunning()
         )
 
-    def start_batch(
-        self, folder: Path, ratios: list[CompressionRatio], config: AppConfig
-    ) -> BatchWorker:
+    def _ensure_idle(self) -> None:
         if self.is_running():
             raise RuntimeError("A worker is already active; cancel it first.")
-        worker = BatchWorker(
+
+    def start_batch(
+        self,
+        folder: Path,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
+    ) -> SourceRunWorker:
+        self._ensure_idle()
+        worker = SourceRunWorker(
             folder=folder,
-            ratios=list(ratios),
             config=config,
-            scanner=self._scanner,
-            extractor=self._extractor,
             summarizer=self._summarizer,
             writer=self._writer,
+            scan_job=BatchScanJob(
+                scanner=self._scanner,
+                extractor=self._extractor,
+                targets=list(targets),
+            ),
+            run_analysis=analysis,
         )
-        self._track(worker)
-        worker.start()
-        return worker
+        return self._track(worker)
 
     def start_paste(
-        self, folder: Path, text: str, ratios: list[CompressionRatio], config: AppConfig
-    ) -> PasteWorker:
-        if self.is_running():
-            raise RuntimeError("A worker is already active; cancel it first.")
-        worker = PasteWorker(
+        self,
+        folder: Path,
+        text: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
+    ) -> SourceRunWorker:
+        plan = [
+            PlannedSource(
+                PasteSource(text, self._word_counter),
+                DailyPolicy(),
+                list(targets),
+                source_name="pasted text",
+            )
+        ]
+        return self._start_plan(folder, plan, config, analysis=analysis)
+
+    def start_youtube(
+        self,
+        folder: Path,
+        url: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
+    ) -> SourceRunWorker:
+        plan = [
+            PlannedSource(
+                YouTubeSource(
+                    self._youtube_fetcher,
+                    self._writer,
+                    self._word_counter,
+                    folder,
+                    url,
+                ),
+                StemPolicy(),
+                list(targets),
+                source_name=url,
+            )
+        ]
+        return self._start_plan(folder, plan, config, analysis=analysis)
+
+    def start_url(
+        self,
+        folder: Path,
+        url: str,
+        targets: list[LengthTarget],
+        config: AppConfig,
+        analysis: bool = False,
+    ) -> SourceRunWorker:
+        plan = [
+            PlannedSource(
+                UrlSource(
+                    self._web_fetcher,
+                    self._writer,
+                    self._word_counter,
+                    folder,
+                    url,
+                    exa_key=config.exa_api_key,
+                ),
+                StemPolicy(),
+                list(targets),
+                source_name=url,
+            )
+        ]
+        return self._start_plan(folder, plan, config, analysis=analysis)
+
+    def _start_plan(
+        self,
+        folder: Path,
+        plan: list[PlannedSource],
+        config: AppConfig,
+        analysis: bool = False,
+    ) -> SourceRunWorker:
+        self._ensure_idle()
+        worker = SourceRunWorker(
             folder=folder,
-            pasted_text=text,
-            ratios=list(ratios),
             config=config,
-            word_counter=self._word_counter,
             summarizer=self._summarizer,
             writer=self._writer,
+            plan=plan,
+            run_analysis=analysis,
         )
-        self._track(worker)
+        return self._track(worker)
+
+    def start_transform(self, kind: str, text: str, config: AppConfig) -> TextTransformWorker:
+        """Run a paste-area transform (``translate`` or ``polish``)."""
+        self._ensure_idle()
+        if self._transformer is None:
+            raise RuntimeError("No transform engine configured.")
+        worker = TextTransformWorker(kind, text, config, self._transformer)
+        self._worker = worker
+        worker.succeeded.connect(self.transform_succeeded)
+        worker.failed.connect(self.transform_failed)
+        worker.cancelled.connect(self.transform_cancelled)
+        worker.finished.connect(self._clear)
         worker.start()
         return worker
 
-    def start_youtube(
-        self, folder: Path, url: str, ratios: list[CompressionRatio], config: AppConfig
-    ) -> YouTubeWorker:
-        if self.is_running():
-            raise RuntimeError("A worker is already active; cancel it first.")
-        worker = YouTubeWorker(
-            folder=folder,
-            url=url,
-            ratios=list(ratios),
-            config=config,
+    def start_suggest(self, text: TextProvider, config: AppConfig) -> SuggestWorker:
+        """Propose research topics (cheap, in-app). Accepts text or a provider."""
+        self._ensure_idle()
+        if self._suggester is None:
+            raise RuntimeError("No suggestion engine configured.")
+        worker = SuggestWorker(text, config, self._suggester)
+        self._worker = worker
+        worker.succeeded.connect(self.suggest_succeeded)
+        worker.failed.connect(self.suggest_failed)
+        worker.cancelled.connect(self.suggest_cancelled)
+        worker.finished.connect(self._clear)
+        worker.start()
+        return worker
+
+    def start_suggest_for(
+        self, kind: str, value: str, config: AppConfig
+    ) -> SuggestWorker:
+        """Suggest topics for a SOURCE (file/paste/URL/YouTube).
+
+        Materialization (extraction, fetch) happens inside the worker
+        thread via a text provider, so the UI never blocks.
+        """
+        return self.start_suggest(self._suggest_provider(kind, value), config)
+
+    def _suggest_provider(self, kind: str, value: str):
+        if kind == "file":
+            path = Path(value)
+
+            def read_file() -> str:
+                return self._extractor.extract(path).plain_text
+
+            return read_file
+        if kind == "paste":
+            return lambda: value
+        if kind == "url":
+            def fetch_page_text() -> str:
+                return self._web_fetcher(
+                    value, cancel_event=threading.Event()
+                ).text
+
+            return fetch_page_text
+        if kind == "youtube":
+            def fetch_transcript_text() -> str:
+                return self._youtube_fetcher(
+                    value, language="en", cancel_event=threading.Event()
+                ).text
+
+            return fetch_transcript_text
+        raise RuntimeError(f"unknown source kind: {kind!r}")
+
+    def start_research(
+        self,
+        kind: str,
+        value: str,
+        instructions: str,
+        folder: Path,
+        config: AppConfig,
+    ) -> ResearchWorker:
+        """Run the deep-research skill on one source via a Hermes session."""
+        self._ensure_idle()
+        worker = ResearchWorker(
+            ResearchRequest(
+                kind=kind, value=value, instructions=instructions, folder=Path(folder)
+            ),
+            config,
             word_counter=self._word_counter,
-            summarizer=self._summarizer,
             writer=self._writer,
-            fetcher=self._youtube_fetcher,
+            extractor=self._extractor,
+            web_fetcher=self._web_fetcher,
+            youtube_fetcher=self._youtube_fetcher,
+            hermes_runner_factory=self._hermes_runner_factory,
         )
-        self._track(worker)
+        self._worker = worker
+        worker.stage.connect(self.research_stage)
+        worker.succeeded.connect(self.research_succeeded)
+        worker.failed.connect(self.research_failed)
+        worker.cancelled.connect(self.research_cancelled)
+        worker.finished.connect(self._clear)
         worker.start()
         return worker
 
     def cancel_active(self) -> None:
         worker = self._worker
-        if isinstance(worker, (BatchWorker, PasteWorker, YouTubeWorker)):
-            worker.request_cancel()
+        if isinstance(worker, QThread):
+            request_cancel = getattr(worker, "request_cancel", None)
+            if callable(request_cancel):
+                request_cancel()
 
-    def _track(self, worker: BatchWorker | PasteWorker | YouTubeWorker) -> None:
+    def _track(self, worker: SourceRunWorker) -> SourceRunWorker:
         self._worker = worker
-        if isinstance(worker, BatchWorker):
-            worker.progress.connect(self.progress)
-            worker.item_logged.connect(self.item_logged)
-            worker.finished_batch.connect(self.finished_batch)
-            worker.fatal_error.connect(self.fatal_error)
-            worker.finished.connect(self._clear)
-        elif isinstance(worker, PasteWorker):
-            worker.succeeded.connect(self.paste_succeeded)
-            worker.failed.connect(self.paste_failed)
-            worker.cancelled.connect(self.paste_cancelled)
-            worker.finished.connect(self._clear)
-        else:
-            worker.stage.connect(self.youtube_stage)
-            worker.transcript_saved.connect(self.youtube_transcript_saved)
-            worker.succeeded.connect(self.youtube_succeeded)
-            worker.failed.connect(self.youtube_failed)
-            worker.cancelled.connect(self.youtube_cancelled)
-            worker.finished.connect(self.youtube_finished)
-            worker.finished.connect(self._clear)
+        worker.stage.connect(self.stage)
+        worker.item_logged.connect(self.item_logged)
+        worker.progress.connect(self.progress)
+        worker.finished_batch.connect(self.finished_batch)
+        worker.fatal_error.connect(self.fatal_error)
+        worker.finished.connect(self._clear)
+        worker.start()
+        return worker
 
     def _clear(self) -> None:
         self._worker = None

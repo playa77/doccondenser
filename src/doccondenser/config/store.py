@@ -103,6 +103,10 @@ class ConfigStore:
             request_timeout_sec=120,
             providers={pid: _default_provider(pid) for pid in _PROVIDER_IDS},
             last_youtube_url="",
+            last_words_target=0,
+            last_web_url="",
+            exa_api_key="",
+            hermes_command="hermes",
         )
 
     def load(self) -> AppConfig:
@@ -164,6 +168,10 @@ class ConfigStore:
             "context_window_tokens": config.context_window_tokens,
             "request_timeout_sec": config.request_timeout_sec,
             "last_youtube_url": config.last_youtube_url,
+            "last_words_target": config.last_words_target,
+            "last_web_url": config.last_web_url,
+            "exa_api_key": config.exa_api_key,
+            "hermes_command": config.hermes_command,
             "providers": providers_json,
         }
 
@@ -216,6 +224,25 @@ class ConfigStore:
         last_youtube_url = raw.get("last_youtube_url", "")
         if not isinstance(last_youtube_url, str):
             raise ConfigError("last_youtube_url must be a string.")
+        # v1.2 additive fields: files written before v1.2 carry none of these
+        # keys and load with defaults.
+        last_words_target = raw.get("last_words_target", 0)
+        if isinstance(last_words_target, bool) or not isinstance(last_words_target, int):
+            raise ConfigError("last_words_target must be an integer.")
+        if last_words_target != 0 and not 20 <= last_words_target <= 10_000:
+            raise ConfigError(
+                "last_words_target must be 0 (off) or between 20 and 10000 "
+                f"(got {last_words_target!r})."
+            )
+        last_web_url = raw.get("last_web_url", "")
+        if not isinstance(last_web_url, str):
+            raise ConfigError("last_web_url must be a string.")
+        exa_api_key = raw.get("exa_api_key", "")
+        if not isinstance(exa_api_key, str):
+            raise ConfigError("exa_api_key must be a string.")
+        hermes_command = raw.get("hermes_command", "hermes")
+        if not isinstance(hermes_command, str) or not hermes_command.strip():
+            raise ConfigError("hermes_command must be a non-empty string.")
         if not isinstance(providers_raw, dict):
             raise ConfigError("providers must be a JSON object.")
 
@@ -262,6 +289,10 @@ class ConfigStore:
             request_timeout_sec=extra["request_timeout_sec"],
             providers=providers,
             last_youtube_url=last_youtube_url,
+            last_words_target=last_words_target,
+            last_web_url=last_web_url,
+            exa_api_key=exa_api_key,
+            hermes_command=hermes_command,
         )
 
     @staticmethod

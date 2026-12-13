@@ -6,7 +6,11 @@ from dataclasses import replace
 import pytest
 
 from doccondenser.domain.errors import CancelledError, EmptyDocumentError
-from doccondenser.domain.models import AppConfig, CompressionRatio, ProviderConfig
+from doccondenser.domain.models import (
+    AppConfig,
+    LengthTarget,
+    ProviderConfig,
+)
 from doccondenser.engine.summarizer import SummarizationEngine
 from doccondenser.text.word_counter import VisibleWordCounter
 
@@ -99,7 +103,7 @@ class TestSinglePass:
     def test_in_tolerance_one_call(self, engine_factory):
         engine, fake = engine_factory([md_with_words(10)])
         result = engine.summarize(
-            "word " * 100, 100, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 100, 100, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         assert result.actual_visible_words == 10
         assert result.target_visible_words == 10
@@ -111,14 +115,14 @@ class TestSinglePass:
     def test_target_floor_for_tiny_docs(self, engine_factory):
         engine, _ = engine_factory([md_with_words(10)])
         result = engine.summarize(
-            "word " * 30, 30, CompressionRatio.X20, make_config(), threading.Event()
+            "word " * 30, 30, LengthTarget.from_ratio(20), make_config(), threading.Event()
         )
         assert result.target_visible_words == 10
 
     def test_prompt_carries_target_and_text(self, engine_factory):
         engine, fake = engine_factory([md_with_words(10)])
         engine.summarize(
-            "unique document words here", 4, CompressionRatio.X5, make_config(), threading.Event()
+            "unique document words here", 4, LengthTarget.from_ratio(5), make_config(), threading.Event()
         )
         user_prompt = fake.calls[0]["user"]
         assert "10 visible words" in user_prompt
@@ -132,14 +136,14 @@ class TestProviderModelAndSession:
     def test_uses_active_providers_model(self, engine_factory):
         engine, fake = engine_factory([md_with_words(10)])
         engine.summarize(
-            "word " * 100, 100, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 100, 100, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         assert fake.calls[0]["model_id"] == "vendor/test-model"  # openrouter provider's model
 
         config_go = replace(make_config(), active_provider="opencode_go", model_id="glm-5.3-flash")
         engine_go, fake_go = engine_factory([md_with_words(10)])
         engine_go.summarize(
-            "word " * 100, 100, CompressionRatio.X10, config_go, threading.Event()
+            "word " * 100, 100, LengthTarget.from_ratio(10), config_go, threading.Event()
         )
         assert fake_go.calls[0]["model_id"] == "glm-5.3-flash"  # bare Go ID, not vendor/test-model
 
@@ -150,7 +154,7 @@ class TestProviderModelAndSession:
         source_words = counter.count_plain_words(text)
         responses = [md_with_words(100)] * 8 + [md_with_words(600)]
         engine, fake = engine_factory(responses)
-        engine.summarize(text, source_words, CompressionRatio.X10, config, threading.Event())
+        engine.summarize(text, source_words, LengthTarget.from_ratio(10), config, threading.Event())
         assert len(fake.calls) > 2
         sessions = {call["session_id"] for call in fake.calls}
         assert len(sessions) == 1
@@ -160,7 +164,7 @@ class TestProviderModelAndSession:
         engine, fake = engine_factory([md_with_words(10), md_with_words(10)])
         for _ in range(2):
             engine.summarize(
-                "word " * 100, 100, CompressionRatio.X10, make_config(), threading.Event()
+                "word " * 100, 100, LengthTarget.from_ratio(10), make_config(), threading.Event()
             )
         assert len(fake.calls) == 2
         assert fake.calls[0]["session_id"] != fake.calls[1]["session_id"]
@@ -171,7 +175,7 @@ class TestRatioRetryLoop:
         # target 100: first draft 50 (out), corrective 100 (in).
         engine, fake = engine_factory([md_with_words(50), md_with_words(100)])
         result = engine.summarize(
-            "word " * 1000, 1000, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         assert result.actual_visible_words == 100
         assert result.within_tolerance is True
@@ -183,7 +187,7 @@ class TestRatioRetryLoop:
             [md_with_words(50), md_with_words(150), md_with_words(110)]
         )
         result = engine.summarize(
-            "word " * 1000, 1000, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         assert result.actual_visible_words == 110
         assert result.attempts_used == 3
@@ -193,7 +197,7 @@ class TestRatioRetryLoop:
             [md_with_words(50), md_with_words(51), md_with_words(52)]
         )
         result = engine.summarize(
-            "word " * 1000, 1000, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         assert result.actual_visible_words == 52  # closest of 50/51/52
         assert result.within_tolerance is False
@@ -202,7 +206,7 @@ class TestRatioRetryLoop:
     def test_adjust_prompt_mentions_counts(self, engine_factory):
         engine, fake = engine_factory([md_with_words(50), md_with_words(100)])
         engine.summarize(
-            "word " * 1000, 1000, CompressionRatio.X10, make_config(), threading.Event()
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
         )
         adjust_prompt = fake.calls[1]["user"]
         assert "50" in adjust_prompt
@@ -223,7 +227,7 @@ class TestChunking:
         engine, fake = engine_factory(responses)
 
         result = engine.summarize(
-            text, source_words, CompressionRatio.X10, config, threading.Event()
+            text, source_words, LengthTarget.from_ratio(10), config, threading.Event()
         )
         assert result.chunks_used > 1
         chunk_calls = len(fake.calls) - 1  # last is synthesis
@@ -253,7 +257,7 @@ class TestChunking:
 
         engine, fake = engine_factory([scripted])
         result = engine.summarize(
-            text, source_words, CompressionRatio.X10, config, threading.Event()
+            text, source_words, LengthTarget.from_ratio(10), config, threading.Event()
         )
         # Proves nested reduction happened: far more LLM calls than chunk count.
         assert len(fake.calls) > result.chunks_used + 1
@@ -277,14 +281,14 @@ class TestChunking:
 
         engine._call_llm = cancel_after_first
         with pytest.raises(CancelledError):
-            engine.summarize(text, source_words, CompressionRatio.X10, config, cancel)
+            engine.summarize(text, source_words, LengthTarget.from_ratio(10), config, cancel)
 
 
 class TestErrors:
     def test_empty_text_raises(self, engine_factory):
         engine, _ = engine_factory([])
         with pytest.raises(EmptyDocumentError):
-            engine.summarize("", 0, CompressionRatio.X10, make_config(), threading.Event())
+            engine.summarize("", 0, LengthTarget.from_ratio(10), make_config(), threading.Event())
 
     def test_precancelled(self, engine_factory):
         engine, _ = engine_factory([md_with_words(10)])
@@ -292,5 +296,38 @@ class TestErrors:
         event.set()
         with pytest.raises(CancelledError):
             engine.summarize(
-                "word " * 100, 100, CompressionRatio.X10, make_config(), event
+                "word " * 100, 100, LengthTarget.from_ratio(10), make_config(), event
             )
+
+
+class TestWordTargets:
+    """Absolute word-count targets (design §2.2): length independent of source."""
+
+    def test_words_target_ignores_source_length(self, engine_factory):
+        engine, fake = engine_factory([md_with_words(50)])
+        result = engine.summarize(
+            "word " * 1000,
+            1000,
+            LengthTarget.from_words(50),
+            make_config(),
+            threading.Event(),
+        )
+        assert result.target_visible_words == 50
+        assert "50 visible words" in fake.calls[0]["user"]
+
+    def test_words_target_chunking_reaches_doc_target(self, engine_factory, counter):
+        config = make_config(context_window_tokens=4096)
+        paragraph = " ".join(["sentence"] * 200)
+        text = "\n\n".join([paragraph] * 30)
+        source_words = counter.count_plain_words(text)
+        responses = [md_with_words(100, heading=f"## Part {i}") for i in range(8)]
+        responses.append(md_with_words(60))
+        engine, fake = engine_factory(responses)
+
+        result = engine.summarize(
+            text, source_words, LengthTarget.from_words(60), config, threading.Event()
+        )
+        assert result.chunks_used > 1
+        assert result.target_visible_words == 60
+        # Synthesis call asks for the absolute target, not a ratio share.
+        assert "60 visible words" in fake.calls[-1]["user"]

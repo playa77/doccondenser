@@ -43,3 +43,11 @@ class OutputWriteError(DocCondenserError):
 
 class TranscriptFetchError(DocCondenserError):
     """Failed to fetch a YouTube transcript (disabled captions, throttle, …)."""
+
+
+class WebFetchError(DocCondenserError):
+    """Failed to fetch a web page (bad URL, throttle, unsupported content)."""
+
+
+class HermesRunError(DocCondenserError):
+    """Failed to launch or complete a Hermes child session (CLI missing, exit, no report)."""

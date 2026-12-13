@@ -9,6 +9,7 @@ from pathlib import Path
 from doccondenser.domain.errors import OutputWriteError
 
 _PASTE_SEQ_RE_TPL = r"^{date}-(\d{{3,}})\.md$"
+_PASTE_TXT_SEQ_RE_TPL = r"^{date}-(\d{{3,}})\.txt$"
 
 
 class OutputWriter:
@@ -24,8 +25,22 @@ class OutputWriter:
         return target_path
 
     def next_paste_path(self, folder: Path, today: date | None = None) -> Path:
+        return self._next_daily_path(folder, today, _PASTE_SEQ_RE_TPL, ".md")
+
+    def next_paste_txt_path(self, folder: Path, today: date | None = None) -> Path:
+        """Daily-numbered ``.txt`` for materialized pasted sources (v1.2).
+
+        Independent sequence from the ``.md`` outputs — a folder may hold both
+        ``<date>-001.md`` (a summary) and ``<date>-001.txt`` (a source copy).
+        """
+        return self._next_daily_path(folder, today, _PASTE_TXT_SEQ_RE_TPL, ".txt")
+
+    @staticmethod
+    def _next_daily_path(
+        folder: Path, today: date | None, pattern_tpl: str, suffix: str
+    ) -> Path:
         today = today or date.today()
-        pattern = re.compile(_PASTE_SEQ_RE_TPL.format(date=today.isoformat()))
+        pattern = re.compile(pattern_tpl.format(date=today.isoformat()))
         max_seq = 0
         for entry in Path(folder).iterdir():
             if not entry.is_file():
@@ -33,7 +48,7 @@ class OutputWriter:
             match = pattern.match(entry.name)
             if match:
                 max_seq = max(max_seq, int(match.group(1)))
-        return Path(folder) / f"{today.isoformat()}-{max_seq + 1:03d}.md"
+        return Path(folder) / f"{today.isoformat()}-{max_seq + 1:03d}{suffix}"
 
     # -- internals ---------------------------------------------------------
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from doccondenser.domain.models import CompressionRatio
+from doccondenser.domain.models import LengthTarget
 from doccondenser.files.scanner import DirectoryScanner
 
 
@@ -27,7 +27,7 @@ class TestTopLevelOnly:
         (folder / "subdir").mkdir()
         make_file(folder, "subdir/nested.txt")
 
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         names = [d.source_path.name for d in result.pending]
         assert names == ["top.txt"]
 
@@ -37,7 +37,7 @@ class TestTopLevelOnly:
         other.mkdir()
         (folder / "link").symlink_to(other)
 
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert [d.source_path.name for d in result.pending] == ["real.txt"]
 
 
@@ -51,7 +51,7 @@ class TestExtensionWhitelist:
     )
     def test_all_supported_extensions_accepted(self, folder, name):
         make_file(folder, name)
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert [d.source_path.name for d in result.pending] == [name]
 
     @pytest.mark.parametrize(
@@ -59,13 +59,13 @@ class TestExtensionWhitelist:
     )
     def test_structured_and_unknown_extensions_ignored(self, folder, name):
         make_file(folder, name)
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert result.pending == []
         assert result.skipped_existing == []
 
     def test_uppercase_extension_accepted(self, folder):
         make_file(folder, "BOOK.PDF")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert [d.source_path.name for d in result.pending] == ["BOOK.PDF"]
 
 
@@ -73,13 +73,13 @@ class TestSelfExclusion:
     @pytest.mark.parametrize("name", ["book.5x.md", "book.10x.md", "book.20x.md"])
     def test_summary_outputs_excluded(self, folder, name):
         make_file(folder, name)
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert result.pending == []
 
     @pytest.mark.parametrize("name", ["BOOK.10X.MD", "book.10x.MD"])
     def test_summary_outputs_excluded_case_insensitive(self, folder, name):
         make_file(folder, name)
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert result.pending == []
 
     @pytest.mark.parametrize(
@@ -87,19 +87,19 @@ class TestSelfExclusion:
     )
     def test_paste_outputs_excluded(self, folder, name):
         make_file(folder, name)
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert result.pending == []
 
     def test_plain_md_still_scanned(self, folder):
         make_file(folder, "notes.md")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert [d.source_path.name for d in result.pending] == ["notes.md"]
 
 
 class TestTargetPartitioning:
     def test_target_path_uses_ratio(self, folder):
         make_file(folder, "book.epub")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X20)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(20))
         assert result.pending[0].target_path == folder / "book.20x.md"
         assert result.pending[0].stem == "book"
         assert result.pending[0].extension == ".epub"
@@ -107,7 +107,7 @@ class TestTargetPartitioning:
     def test_existing_target_goes_to_skipped(self, folder):
         make_file(folder, "book.txt")
         make_file(folder, "book.10x.md", content="already summarized")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         assert [d.source_path.name for d in result.pending] == []
         assert [d.source_path.name for d in result.skipped_existing] == ["book.txt"]
 
@@ -115,12 +115,53 @@ class TestTargetPartitioning:
         make_file(folder, "Zebra.txt")
         make_file(folder, "apple.txt")
         make_file(folder, "Mango.txt")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X10)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
         names = [d.source_path.name for d in result.pending]
         assert names == ["apple.txt", "Mango.txt", "Zebra.txt"]
 
     def test_scan_result_metadata(self, folder):
         make_file(folder, "a.txt")
-        result = DirectoryScanner().scan(folder, CompressionRatio.X5)
+        target = LengthTarget.from_ratio(5)
+        result = DirectoryScanner().scan(folder, target)
         assert result.folder == folder
-        assert result.ratio == CompressionRatio.X5
+        assert result.target == target
+
+
+class TestWordTargets:
+    def test_target_path_uses_words_tag(self, folder):
+        make_file(folder, "book.txt")
+        result = DirectoryScanner().scan(folder, LengthTarget.from_words(300))
+        assert result.pending[0].target_path == folder / "book.300w.md"
+
+    def test_existing_words_target_goes_to_skipped(self, folder):
+        make_file(folder, "book.txt")
+        make_file(folder, "book.300w.md", content="done")
+        result = DirectoryScanner().scan(folder, LengthTarget.from_words(300))
+        assert result.pending == []
+        assert [d.source_path.name for d in result.skipped_existing] == ["book.txt"]
+
+
+class TestNewSelfExclusions:
+    @pytest.mark.parametrize(
+        "name",
+        ["a.300w.md", "a.1200w.md", "x.analysis.md", "y.research.md", "BOOK.300W.MD"],
+    )
+    def test_v1_2_outputs_excluded(self, folder, name):
+        make_file(folder, name)
+        result = DirectoryScanner().scan(folder, LengthTarget.from_ratio(10))
+        assert result.pending == []
+        assert result.skipped_existing == []
+
+
+class TestScanAll:
+    def test_returns_supported_paths_only(self, folder):
+        make_file(folder, "one.txt")
+        make_file(folder, "two.md")
+        make_file(folder, "one.10x.md")  # self-generated
+        make_file(folder, "2026-12-12-001.md")  # paste output
+        make_file(folder, "three.analysis.md")  # analysis copy
+        make_file(folder, "skip.csv")  # unsupported
+        (folder / "sub").mkdir()
+        make_file(folder, "sub/nested.txt")  # not top-level
+        paths = DirectoryScanner().scan_all(folder)
+        assert [p.name for p in paths] == ["one.txt", "two.md"]

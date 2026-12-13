@@ -12,6 +12,7 @@ Provider realities verified live on 2026-12-01:
 import json
 import os
 import stat
+from dataclasses import replace
 
 import pytest
 
@@ -28,6 +29,73 @@ GO_URL = "https://opencode.ai/inference/go/openai/v1"
 
 def make_store(tmp_path):
     return ConfigStore(tmp_path / "config.json")
+
+
+class TestV12AdditiveFields:
+    """v1.2 fields: last_words_target, last_web_url, exa_api_key, hermes_command."""
+
+    def test_defaults_for_new_fields(self, tmp_path):
+        config = make_store(tmp_path).load()
+        assert config.last_words_target == 0
+        assert config.last_web_url == ""
+        assert config.exa_api_key == ""
+        assert config.hermes_command == "hermes"
+
+    def test_v1_1_file_without_new_keys_loads_with_defaults(self, tmp_path):
+        """Review-focus: a v1.1 config (no v1.2 keys) must load unchanged."""
+        store = make_store(tmp_path)
+        store.load()
+        raw = json.loads((tmp_path / "config.json").read_text())
+        for key in (
+            "last_words_target", "last_web_url", "exa_api_key", "hermes_command",
+        ):
+            del raw[key]
+        (tmp_path / "config.json").write_text(json.dumps(raw))
+        loaded = store.load()
+        assert loaded.last_words_target == 0
+        assert loaded.last_web_url == ""
+        assert loaded.exa_api_key == ""
+        assert loaded.hermes_command == "hermes"
+
+    def test_round_trip_new_fields(self, tmp_path):
+        store = make_store(tmp_path)
+        config = replace(
+            store.load(),
+            last_words_target=300,
+            last_web_url="https://example.com/article",
+            exa_api_key="exa-key-123",
+            hermes_command="/usr/local/bin/hermes",
+        )
+        store.save(config)
+        reloaded = ConfigStore(tmp_path / "config.json").load()
+        assert reloaded.last_words_target == 300
+        assert reloaded.last_web_url == "https://example.com/article"
+        assert reloaded.exa_api_key == "exa-key-123"
+        assert reloaded.hermes_command == "/usr/local/bin/hermes"
+
+    @pytest.mark.parametrize("bad", (15, 19, 10001, -1))
+    def test_words_target_out_of_range_rejected(self, tmp_path, bad):
+        store = make_store(tmp_path)
+        config = replace(store.load(), last_words_target=bad)
+        with pytest.raises(ConfigError):
+            store.save(config)
+
+    def test_words_target_zero_allowed(self, tmp_path):
+        store = make_store(tmp_path)
+        store.save(replace(store.load(), last_words_target=0))
+
+    @pytest.mark.parametrize("field", ("last_web_url", "exa_api_key", "hermes_command"))
+    def test_string_fields_reject_non_strings(self, tmp_path, field):
+        store = make_store(tmp_path)
+        config = replace(store.load(), **{field: 123})
+        with pytest.raises(ConfigError):
+            store.save(config)
+
+    def test_hermes_command_blank_rejected(self, tmp_path):
+        store = make_store(tmp_path)
+        config = replace(store.load(), hermes_command="   ")
+        with pytest.raises(ConfigError):
+            store.save(config)
 
 
 class TestDefaultCreation:
