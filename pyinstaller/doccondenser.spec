@@ -4,7 +4,11 @@
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_submodules,
+    copy_metadata,
+)
 
 block_cipher = None
 
@@ -17,8 +21,10 @@ hiddenimports = (
     + ["doccondenser.main"]
 )
 
-# Ship the CA bundle httpx/certifi needs for HTTPS verification.
-datas = collect_data_files("certifi")
+# Ship the CA bundle httpx/certifi needs for HTTPS verification, and the
+# package's own metadata so importlib.metadata.version("doccondenser") works
+# in the frozen app (the intermediate header records it as provenance).
+datas = collect_data_files("certifi") + copy_metadata("doccondenser")
 
 a = Analysis(
     ["../src/doccondenser/main.py"],

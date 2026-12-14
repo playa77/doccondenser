@@ -20,7 +20,18 @@ headers (session header + identifying User-Agent for Go).
   stripped), enforced best-effort to ±15% with up to 2 corrective retries.
 - **Large documents** — map-reduce chunking when input exceeds the configured
   context budget.
-- **Paste mode** — summarize pasted text into `YYYY-MM-DD-NNN.md` files.
+- **Intermediate source files (v1.3)** — every source is normalized at
+  fetch/selection time into `<stem>.source.md` in the chosen folder: a
+  provenance header (source kind, origin path/URL, capture date, tool, word
+  count, plus video id / caption language / track kind for YouTube) followed
+  by the full text. The original is never modified; every deliverable —
+  summaries, intelligence analysis, deep research — derives from this file.
+  Later runs, new deliverable targets and post-crash runs reuse it; it
+  regenerates automatically when the raw source is newer, and deleting it
+  forces regeneration. The scanner never treats `.source.md` as a source.
+- **Paste mode** — summarize pasted text into `YYYY-MM-DD-NNN.md` files. The
+  pasted text is kept verbatim as `YYYY-MM-DD-NNN.txt` and normalized into
+  `YYYY-MM-DD-NNN.source.md`, so paste runs are reproducible too.
 - **Translate & proofread** — buttons on the paste area: translate German ⇄
   English (auto-detected direction, mixed goes to English) and fix spelling /
   grammar in the text's own language. The result replaces the pasted text
@@ -41,10 +52,14 @@ headers (session header + identifying User-Agent for Go).
 - **Intelligence analysis** — check "Intelligence analysis" and any summarize
   run additionally puts each source through your installed
   `intelligence-analysis` skill via a background Hermes session
-  (`hermes chat -q … --quiet --yolo --max-turns 200`). Reports land at
-  `~/RESEARCH/<slug>/08_report/report.md` and are copied beside the source as
-  `<stem>.analysis.md`; the bottom line is printed to the log. Analysis-only
-  runs (no length targets) work without an app API key.
+  (`hermes chat -q … --quiet --yolo --max-turns 200`). The child reads the
+  source's intermediate file and has **full collection authority** — web
+  search, first-hand platform reads, archives — with only genuinely
+  inaccessible items (login walls, deleted content) going to the gap
+  register. Reports land at `~/RESEARCH/<slug>/08_report/report.md` and are
+  copied beside the source as `<stem>.analysis.md`; the bottom line is
+  printed to the log. Analysis-only runs (no length targets) work without an
+  app API key.
 - **Deep research** — pick a source (document / pasted text / web URL /
   YouTube URL), click **Suggest topics** (an in-app LLM call lists 3–5
   research questions), then write your instructions and click **Run Deep

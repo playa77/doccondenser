@@ -18,13 +18,13 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from doccondenser.domain.errors import CancelledError, DocCondenserError
-from doccondenser.domain.models import AppConfig
+from doccondenser.domain.models import AppConfig, SourceMaterial
 from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.files.writer import OutputWriter
 from doccondenser.hermes.collect import copy_report, extract_summary
 from doccondenser.hermes.prompts import KIND_NOTES, report_path_for, research_prompt, slugify
 from doccondenser.hermes.runner import HermesRunner, HermesRunSpec
-from doccondenser.sources.adapters import PasteSource, UrlSource, YouTubeSource
+from doccondenser.sources.adapters import FileSource, PasteSource, UrlSource, YouTubeSource
 from doccondenser.text.word_counter import VisibleWordCounter
 
 
@@ -48,7 +48,7 @@ class ResearchWorker(QThread):
         config: AppConfig,
         word_counter: VisibleWordCounter,
         writer: OutputWriter,
-        extractor: DocumentExtractor | None = None,
+        extractor: DocumentExtractor,
         web_fetcher=None,
         youtube_fetcher=None,
         hermes_runner_factory=None,
@@ -122,14 +122,17 @@ class ResearchWorker(QThread):
             path = Path(request.value)
             if not path.is_file():
                 raise DocCondenserError(f"file not found: {request.value}")
-            return path, KIND_NOTES["file"]
+            material = FileSource(
+                self._extractor, path, request.folder, self._writer
+            ).materialize(self._cancel)
+            return self._with_path(material, KIND_NOTES["file"])
         if request.kind == "paste":
             if not request.value.strip():
                 raise DocCondenserError("pasted text is empty")
-            saved = PasteSource(request.value, self._words).save_source_copy(
-                request.folder, self._writer
-            )
-            return saved, KIND_NOTES["paste"]
+            material = PasteSource(
+                request.value, self._words, request.folder, self._writer
+            ).materialize(self._cancel)
+            return self._with_path(material, KIND_NOTES["paste"])
         if request.kind == "url":
             url_adapter = UrlSource(
                 self._web_fetcher, self._writer, self._words,
@@ -137,16 +140,19 @@ class ResearchWorker(QThread):
                 exa_key=self._config.exa_api_key, on_stage=self.stage.emit,
             )
             material = url_adapter.materialize(self._cancel)
-            if material.local_path is None:  # pragma: no cover - fetcher saves
-                raise DocCondenserError("the page could not be materialized")
-            return material.local_path, KIND_NOTES["url"]
+            return self._with_path(material, KIND_NOTES["url"])
         if request.kind == "youtube":
             youtube_adapter = YouTubeSource(
                 self._youtube_fetcher, self._writer, self._words,
                 request.folder, request.value, on_stage=self.stage.emit,
             )
             material = youtube_adapter.materialize(self._cancel)
-            if material.local_path is None:  # pragma: no cover - fetcher saves
-                raise DocCondenserError("the transcript could not be materialized")
-            return material.local_path, KIND_NOTES["youtube"]
+            return self._with_path(material, KIND_NOTES["youtube"])
         raise DocCondenserError(f"unknown source kind: {request.kind!r}")
+
+    @staticmethod
+    def _with_path(material: SourceMaterial, note: str) -> tuple[Path, str]:
+        """Narrow the material onto its intermediate path (never ``None``)."""
+        if material.local_path is None:  # defensive: every adapter provides one
+            raise DocCondenserError("the source could not be materialized")
+        return material.local_path, note
