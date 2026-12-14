@@ -144,10 +144,7 @@ class TestWordTargets:
 class TestNewSelfExclusions:
     @pytest.mark.parametrize(
         "name",
-        [
-            "a.300w.md", "a.1200w.md", "x.analysis.md", "y.research.md",
-            "BOOK.300W.MD", "x.source.md", "X.SOURCE.MD",
-        ],
+        ["a.300w.md", "a.1200w.md", "x.analysis.md", "y.research.md", "BOOK.300W.MD"],
     )
     def test_v1_2_outputs_excluded(self, folder, name):
         make_file(folder, name)
@@ -163,7 +160,6 @@ class TestScanAll:
         make_file(folder, "one.10x.md")  # self-generated
         make_file(folder, "2026-12-12-001.md")  # paste output
         make_file(folder, "three.analysis.md")  # analysis copy
-        make_file(folder, "four.source.md")  # intermediate source file
         make_file(folder, "skip.csv")  # unsupported
         (folder / "sub").mkdir()
         make_file(folder, "sub/nested.txt")  # not top-level

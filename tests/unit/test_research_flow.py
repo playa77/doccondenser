@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from doccondenser.files.extractor import DocumentExtractor
 from doccondenser.workers.research_worker import ResearchRequest, ResearchWorker
 from doccondenser.files.writer import OutputWriter
 from doccondenser.text.word_counter import VisibleWordCounter
@@ -29,7 +28,6 @@ def make_worker(tmp_path, config, runner, kind, value, instructions, folder=None
         config,
         word_counter=VisibleWordCounter(),
         writer=OutputWriter(),
-        extractor=DocumentExtractor(VisibleWordCounter()),
         hermes_runner_factory=lambda command: runner,
     )
 
@@ -58,14 +56,13 @@ class TestResearchWorker:
         assert report_path.endswith("08_report/report.md")
         assert copy_path == str(tmp_path / "research-the-topic-deeply-here.research.md")
         assert (tmp_path / "research-the-topic-deeply-here.research.md").exists()
-        # Pasted text materialized: raw .txt capture + intermediate source file.
+        # Pasted text materialized as a daily .txt for the child to read.
         assert any(p.suffix == ".txt" for p in tmp_path.iterdir())
-        assert any(p.name.endswith(".source.md") for p in tmp_path.iterdir())
         assert "Research the topic deeply here" in runner.runs[0].prompt
         assert runner.runs[0].slug == "research-the-topic-deeply-here"
         assert "deep-research skill" in runner.runs[0].prompt
 
-    def test_file_kind_briefs_child_with_intermediate(self, tmp_path, config):
+    def test_file_kind_uses_original_path(self, tmp_path, config):
         (tmp_path / "notes.txt").write_text("document words", encoding="utf-8")
         runner = FakeHermesRunner("ok")
         worker = make_worker(
@@ -76,10 +73,7 @@ class TestResearchWorker:
         worker.run()
 
         assert out["failures"] == []
-        assert "notes.source.md" in runner.runs[0].prompt
-        header = (tmp_path / "notes.source.md").read_text(encoding="utf-8")
-        assert "source_kind: file" in header
-        assert f"origin: {tmp_path / 'notes.txt'}" in header
+        assert str(tmp_path / "notes.txt") in runner.runs[0].prompt
 
     def test_file_kind_missing_file_fails(self, tmp_path, config):
         runner = FakeHermesRunner("ok")

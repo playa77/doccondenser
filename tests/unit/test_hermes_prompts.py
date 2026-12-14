@@ -3,7 +3,6 @@
 from pathlib import Path
 
 from doccondenser.hermes.prompts import (
-    KIND_NOTES,
     analysis_prompt,
     report_path_for,
     research_prompt,
@@ -45,18 +44,6 @@ class TestAnalysisPrompt:
         assert "Do not ask questions" in prompt
         assert "label them as assumptions" in prompt
         assert "bottom line" in prompt
-
-    def test_grants_full_collection_authority(self, tmp_path):
-        prompt = analysis_prompt(tmp_path / "book.txt", "note", "book-analysis")
-        assert "primary evidence" in prompt
-        assert "full collection authority" in prompt
-        assert "web search" in prompt
-        assert "gap register" in prompt
-        assert "entire evidence base" not in prompt
-
-    def test_kind_notes_describe_intermediate_files(self):
-        for note in KIND_NOTES.values():
-            assert "intermediate" in note
 
 
 class TestResearchPrompt:

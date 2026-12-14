@@ -30,14 +30,11 @@ def report_path_for(slug: str) -> Path:
 
 
 KIND_NOTES: dict[str, str] = {
-    "file": "the intermediate source file: the original document's full "
-    "extracted text with a provenance header naming the original",
-    "paste": "the intermediate source file: the pasted text in full with a "
-    "provenance header",
-    "url": "the intermediate source file: the fetched page's full text with "
-    "a provenance header",
-    "youtube": "the intermediate source file: the video's full transcript "
-    "with a provenance header",
+    "file": "the original document file; read it with your "
+    "document-extraction tools if needed",
+    "paste": "plain text saved from the paste area",
+    "url": "the fetched text of a web page",
+    "youtube": "the video's transcript",
 }
 
 
@@ -46,19 +43,11 @@ def analysis_prompt(source_path: Path, kind_note: str, slug: str) -> str:
     report = report_path_for(slug)
     return (
         "Run the intelligence-analysis skill on the subject below.\n\n"
-        f"Subject and primary evidence: the file {source_path} "
-        f"({kind_note}). Its contents are the analysis's starting point, "
-        "not its boundary.\n\n"
-        "You have full collection authority and are expected to use it: "
-        "web search, first-hand platform reads, page fetches and "
-        "extraction, archive pulls — whatever the skill's own procedure "
-        "calls for to corroborate, extend and discriminate. Apply the "
-        "skill's evidence discipline to everything you collect, and "
-        "observe network etiquette: a real browser user-agent, spaced "
-        "requests, bounded backoff on 429/5xx, never a retry loop. Where "
-        "something is genuinely inaccessible (a login wall, deleted "
-        "content), record it in the gap register with its state instead "
-        "of pretending.\n\n"
+        f"Subject and complete evidence base: the file {source_path} "
+        f"({kind_note}). Treat that file's contents as the source document "
+        "and the entire evidence base. Where the skill demands a first-hand "
+        "platform read you cannot perform, record the gap in the gap "
+        "register instead of pretending.\n\n"
         "Do not ask questions and do not use clarify: infer sensible "
         "defaults and label them as assumptions in the report.\n\n"
         f"Write the deliverable report to {report} (slug: {slug}), "

@@ -34,7 +34,6 @@ from doccondenser.domain.models import (
     SourceMaterial,
 )
 from doccondenser.files.extractor import DocumentExtractor
-from doccondenser.files.intermediate import base_stem
 from doccondenser.files.scanner import DirectoryScanner
 from doccondenser.hermes.collect import copy_report, extract_summary
 from doccondenser.hermes.prompts import (
@@ -153,10 +152,7 @@ class SourceRunWorker(QThread):
                             plan.append(
                                 PlannedSource(
                                     FileSource(
-                                        self._scan_job.extractor,
-                                        document.source_path,
-                                        self._folder,
-                                        self._writer,
+                                        self._scan_job.extractor, document.source_path
                                     ),
                                     FilePolicy(),
                                     [target],
@@ -170,12 +166,7 @@ class SourceRunWorker(QThread):
                         total_found += 1
                         plan.append(
                             PlannedSource(
-                                FileSource(
-                                    self._scan_job.extractor,
-                                    path,
-                                    self._folder,
-                                    self._writer,
-                                ),
+                                FileSource(self._scan_job.extractor, path),
                                 FilePolicy(),
                                 [],
                                 source_name=path.name,
@@ -379,12 +370,17 @@ class SourceRunWorker(QThread):
         Returns the outcome, or ``None`` when the run was cancelled.
         """
         analysis_file = material.local_path
+        if analysis_file is None:
+            # Pasted text: give the child a document to read (daily .txt).
+            save = getattr(planned.adapter, "save_source_copy", None)
+            if save is not None:
+                analysis_file = save(self._folder, self._writer)
         if analysis_file is None:  # pragma: no cover - adapters all provide one
             return self._analysis_outcome(
                 planned, "", BatchItemStatus.FAILED, "no source file to analyze"
             )
 
-        stem = base_stem(analysis_file)
+        stem = Path(analysis_file).stem
         dest = self._folder / f"{stem}.analysis.md"
         if dest.exists():
             return self._analysis_outcome(
