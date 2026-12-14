@@ -161,7 +161,7 @@ def make_paste_worker(tmp_path, config, text="some pasted words", summarizer=Non
                       writer=None, targets=None):
     plan = [
         PlannedSource(
-            PasteSource(text, VisibleWordCounter()),
+            PasteSource(text, VisibleWordCounter(), tmp_path, writer or FakeWriter()),
             DailyPolicy(),
             targets if targets is not None else [X10],
             source_name="pasted text",
@@ -190,7 +190,9 @@ class TestBatchRuns:
         worker.run()
 
         assert rec.fatal == []
-        assert len(writer.written) == 2
+        assert [p.name for p in writer.written] == [
+            "a.source.md", "a.10x.md", "b.source.md", "b.10x.md",
+        ]
         summary = rec.summaries[0]
         assert (summary.total_found, summary.succeeded, summary.skipped, summary.failed, summary.cancelled) == (3, 2, 1, 0, False)
         assert rec.outcomes[0].status == BatchItemStatus.SKIPPED
@@ -410,7 +412,10 @@ class TestPasteRuns:
         rec = Recording(worker)
         worker.run()
         today = date.today().isoformat()  # paste paths use the real current date
-        assert [p.name for p in writer.written] == [f"{today}-001.md", f"{today}-002.md"]
+        assert [p.name for p in writer.written] == [
+            f"{today}-001.txt", f"{today}-001.source.md",
+            f"{today}-001.md", f"{today}-002.md",
+        ]
         assert rec.summaries[0].succeeded == 2
         assert [o.tag for o in rec.outcomes] == ["5x", "10x"]
 
@@ -738,7 +743,9 @@ class TestAnalysisIntegration:
         runner = FakeHermesRunner("ok")
         plan = [
             PlannedSource(
-                PasteSource("pasted words to analyze", VisibleWordCounter()),
+                PasteSource(
+                    "pasted words to analyze", VisibleWordCounter(), tmp_path, FakeWriter()
+                ),
                 DailyPolicy(),
                 [],
                 source_name="pasted text",
@@ -749,6 +756,7 @@ class TestAnalysisIntegration:
 
         today = date.today().isoformat()
         assert (tmp_path / f"{today}-001.txt").exists()
+        assert (tmp_path / f"{today}-001.source.md").exists()
         assert (tmp_path / f"{today}-001.analysis.md").exists()
 
     def test_analysis_only_folder_run_uses_scan_all(self, tmp_path, config):

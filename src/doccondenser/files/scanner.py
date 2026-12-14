@@ -8,6 +8,7 @@ from doccondenser.domain.models import (
     ScanResult,
     SourceDocument,
 )
+from doccondenser.files.intermediate import is_intermediate_name
 
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -27,12 +28,13 @@ _PASTE_OUTPUT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{3,}\.md$", re.IGNORECASE)
 
 
 def is_self_generated(filename: str) -> bool:
-    """True for files DocCondenser itself emits (FR-06 + v1.2 outputs)."""
+    """True for files DocCondenser itself emits (FR-06 + v1.2/v1.3 outputs)."""
     return bool(
         _SUMMARY_SUFFIX_RE.search(filename)
         or _WORDS_SUFFIX_RE.search(filename)
         or _ACTION_SUFFIX_RE.search(filename)
         or _PASTE_OUTPUT_RE.match(filename)
+        or is_intermediate_name(filename)
     )
 
 

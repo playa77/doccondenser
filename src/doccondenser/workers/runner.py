@@ -124,7 +124,7 @@ class WorkerController(QObject):
     ) -> SourceRunWorker:
         plan = [
             PlannedSource(
-                PasteSource(text, self._word_counter),
+                PasteSource(text, self._word_counter, folder, self._writer),
                 DailyPolicy(),
                 list(targets),
                 source_name="pasted text",
