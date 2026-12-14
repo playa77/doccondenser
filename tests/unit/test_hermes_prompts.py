@@ -45,6 +45,14 @@ class TestAnalysisPrompt:
         assert "label them as assumptions" in prompt
         assert "bottom line" in prompt
 
+    def test_grants_full_collection_authority(self, tmp_path):
+        prompt = analysis_prompt(tmp_path / "book.txt", "note", "book-analysis")
+        assert "primary evidence" in prompt
+        assert "full collection authority" in prompt
+        assert "web search" in prompt
+        assert "gap register" in prompt
+        assert "entire evidence base" not in prompt
+
 
 class TestResearchPrompt:
     def test_contains_instructions_slug_and_conventions(self, tmp_path):
