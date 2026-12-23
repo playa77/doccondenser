@@ -212,6 +212,35 @@ class TestRatioRetryLoop:
         assert "50" in adjust_prompt
         assert "100" in adjust_prompt
 
+    def test_adjust_call_carries_current_summary(self, engine_factory):
+        # The corrective call must revise the existing draft, not ask the
+        # model to expand/condense a summary that was never sent.
+        draft = md_with_words(50, heading="# BestDraft")
+        engine, fake = engine_factory([draft, md_with_words(100)])
+        engine.summarize(
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
+        )
+        adjust_prompt = fake.calls[1]["user"]
+        assert "BestDraft" in adjust_prompt
+        assert draft in adjust_prompt
+
+    def test_later_adjust_call_carries_kept_best_candidate(self, engine_factory):
+        # When a corrective draft is worse it is discarded, so the next
+        # adjustment must start from the retained best draft.
+        engine, fake = engine_factory(
+            [
+                md_with_words(50, heading="# BestDraft"),
+                md_with_words(150, heading="# RejectedDraft"),
+                md_with_words(110),
+            ]
+        )
+        engine.summarize(
+            "word " * 1000, 1000, LengthTarget.from_ratio(10), make_config(), threading.Event()
+        )
+        second_adjust_prompt = fake.calls[2]["user"]
+        assert "BestDraft" in second_adjust_prompt
+        assert "RejectedDraft" not in second_adjust_prompt
+
 
 class TestChunking:
     def test_oversized_document_chunked(self, engine_factory, counter):
