@@ -75,6 +75,7 @@ class SummarizationEngine:
                 config,
                 cancel_event,
                 _adjust_prompt(actual, target_words),
+                best_md,
                 session_id=session_id,
             )
             attempts += 1
