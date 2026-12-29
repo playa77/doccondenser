@@ -11,6 +11,8 @@
 | 1.0.0 | 2026-12-01 | Principal Systems Architect | Initial system design document based on confirmed interview requirements. |
 | 1.1.0 | 2026-12-01 | Principal Systems Architect | Revised FR-03 and Document Extractor: removed structured data/config formats (`.csv`, `.json`, `.xml`, `.yaml`, `.yml`, `.ini`, `.cfg`, `.log`); added LibreOffice/OpenOffice (`.odt`), Rich Text (`.rtf`), and DRM-free ebook formats (`.epub`, `.fb2`). |
 | 1.1.1 | 2026-12-01 | Agent (Hermes) | Provider revision: model IDs and per-gateway requirements split per provider after live verification (OpenRouter `GET /api/v1/models`, OpenCode Go `GET /inference/go/v1/models`, https://opencode.ai/docs/console/harnesses). Corrected the OpenCode Go base URL; added required `x-opencode-session` header and self-identifying User-Agent for Go; reasoning-only (`content: null`) responses retried once. |
+| 1.1.2 | 2026-12-29 | Agent (Hermes) | Request body pins `"reasoning_effort": "low"`: OpenRouter's `z-ai/glm-5.3-flash` is mandatory-reasoning with `default_effort: "max"`, so the unpinned request spent the 131,072-token completion budget on reasoning and returned `content: null`. Both gateways accept the field (verified live). |
+| 1.1.3 | 2026-12-29 | Agent (Hermes) | Default `request_timeout_sec` raised from 120 to 300; large summaries on a loaded OpenCode Go gateway can exceed 120 s per call. |
 
 ---
 
@@ -154,7 +156,7 @@ DocCondenser is stateless across runs except for its local configuration file an
   "ratio_tolerance_pct": 15,
   "max_ratio_retries": 2,
   "context_window_tokens": 32000,
-  "request_timeout_sec": 120,
+  "request_timeout_sec": 300,
   "providers": {
     "openrouter": {
       "label": "OpenRouter",
@@ -218,7 +220,8 @@ DocCondenser is stateless across runs except for its local configuration file an
     { "role": "system", "content": "<condensation system prompt>" },
     { "role": "user", "content": "<document text + target visible-word budget>" }
   ],
-  "temperature": 0.2
+  "temperature": 0.2,
+  "reasoning_effort": "low"
 }
 
 ```

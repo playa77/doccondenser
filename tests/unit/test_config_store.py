@@ -110,7 +110,7 @@ class TestDefaultCreation:
         assert config.ratio_tolerance_pct == 15
         assert config.max_ratio_retries == 2
         assert config.context_window_tokens == 32000
-        assert config.request_timeout_sec == 120
+        assert config.request_timeout_sec == 300
         assert set(config.providers) == {"openrouter", "opencode_go"}
 
     def test_provider_presets_are_current_and_verified(self, tmp_path):

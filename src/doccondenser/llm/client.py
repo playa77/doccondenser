@@ -72,6 +72,14 @@ class OpenAICompatClient:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.2,
+            # Pin low reasoning effort: OpenRouter routes z-ai/glm-5.3-flash
+            # as mandatory-reasoning with default_effort "max", so leaving it
+            # unset lets the model spend the full 131,072-token completion
+            # budget on reasoning and return content=null (finish_reason
+            # "length"). Both gateways accept the OpenAI-style field; Go
+            # already defaults to low effort. Verified live 2026-12-29:
+            # default -> 300 s, content null; effort low -> ~20 s, full text.
+            "reasoning_effort": "low",
         }
         headers = {
             "Authorization": f"Bearer {provider.api_key}",

@@ -11,6 +11,8 @@
 | --- | --- | --- | --- |
 | 1.0.0 | 2026-12-01 | Principal Systems Architect | Initial technical specification derived from Doc 1 v1.1.0. |
 | 1.0.1 | 2026-12-01 | Agent (Hermes) | Provider revision after live verification: per-provider `model_id` (`ProviderConfig.model_id`), corrected OpenCode Go base URL (`https://opencode.ai/inference/go/openai/v1`), required `x-opencode-session` + self-identifying User-Agent for Go, and one bounded retry for reasoning-only (`content: null/""`) 200 responses. |
+| 1.0.2 | 2026-12-29 | Agent (Hermes) | Outbound request pins `"reasoning_effort": "low"`. OpenRouter's catalog lists `z-ai/glm-5.3-flash` as mandatory-reasoning with `default_effort: "max"`; left at default, the model spent the entire 131,072-token completion budget on reasoning and returned `content: null` (`finish_reason: "length"`), which surfaced as the empty-content failure. Both gateways accept the OpenAI-style field (verified live); Go already defaulted to low effort. |
+| 1.0.3 | 2026-12-29 | Agent (Hermes) | Default `request_timeout_sec` raised from 120 to 300: large summaries on a loaded OpenCode Go gateway took 105–161 s per call (one timed out at 120 s). |
 
 ---
 
@@ -150,7 +152,7 @@ Runtime target: **Python 3.12+** on Ubuntu 24.04 / 26.04 LTS x86_64.
 | `ratio_tolerance_pct` | `int` | `15` | Integer in `[5, 50]`. |
 | `max_ratio_retries` | `int` | `2` | Integer in `[0, 5]`. |
 | `context_window_tokens` | `int` | `32000` | Integer in `[4096, 1000000]`. |
-| `request_timeout_sec` | `int` | `120` | Integer in `[10, 600]`. |
+| `request_timeout_sec` | `int` | `300` | Integer in `[10, 600]`. |
 | `providers` | `dict[ProviderId, ProviderConfig]` | See Doc 1 v1.1.0 §5.1 | Both `"openrouter"` and `"opencode_go"` must be present. Each `base_url` must start with `https://` (or `http://localhost` / `[http://127.0.0.1](http://127.0.0.1)`). Each `model_id` must be non-empty and fit the provider's namespace: OpenRouter IDs are `vendor/model` slugs; OpenCode Go IDs are bare (no `/`). Legacy single-`model_id` files migrate on load: the top-level value applies to the *active* provider when its namespace fits; the other provider gets its verified default (`z-ai/glm-5.3-flash` / `glm-5.3-flash`). Known-stale `opencode_go` URLs (`https://api.opencode.ai/v1`, `https://opencode.ai/zen/go/v1`) are migrated to the current endpoint on load; custom URLs are preserved. |
 
 If `config.json` is missing on startup, `ConfigStore.load()` writes defaults and returns them. If `config.json` is malformed JSON or fails validation, `ConfigStore.load()` raises `ConfigError` with a clear recovery message.
@@ -210,7 +212,8 @@ Case-insensitive suffix set `SUPPORTED_EXTENSIONS`:
     { "role": "system", "content": "..." },
     { "role": "user", "content": "..." }
   ],
-  "temperature": 0.2
+  "temperature": 0.2,
+  "reasoning_effort": "low"
 }
 
 ```
