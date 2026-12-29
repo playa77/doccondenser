@@ -100,7 +100,10 @@ class ConfigStore:
             ratio_tolerance_pct=15,
             max_ratio_retries=2,
             context_window_tokens=32000,
-            request_timeout_sec=120,
+            # Large summaries on a loaded gateway can outlast 120 s (live
+            # 2026-12-29: OpenCode Go took 105-161 s per call for an 80 KB
+            # transcript, and one timed out at 120 s). 300 s is the default.
+            request_timeout_sec=300,
             providers={pid: _default_provider(pid) for pid in _PROVIDER_IDS},
             last_youtube_url="",
             last_words_target=0,
