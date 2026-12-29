@@ -11,6 +11,7 @@
 | --- | --- | --- | --- |
 | 1.0.0 | 2026-12-01 | Principal Systems Architect | Initial technical specification derived from Doc 1 v1.1.0. |
 | 1.0.1 | 2026-12-01 | Agent (Hermes) | Provider revision after live verification: per-provider `model_id` (`ProviderConfig.model_id`), corrected OpenCode Go base URL (`https://opencode.ai/inference/go/openai/v1`), required `x-opencode-session` + self-identifying User-Agent for Go, and one bounded retry for reasoning-only (`content: null/""`) 200 responses. |
+| 1.0.2 | 2026-12-29 | Agent (Hermes) | Outbound request pins `"reasoning_effort": "low"`. OpenRouter's catalog lists `z-ai/glm-5.3-flash` as mandatory-reasoning with `default_effort: "max"`; left at default, the model spent the entire 131,072-token completion budget on reasoning and returned `content: null` (`finish_reason: "length"`), which surfaced as the empty-content failure. Both gateways accept the OpenAI-style field (verified live); Go already defaulted to low effort. |
 
 ---
 
@@ -210,7 +211,8 @@ Case-insensitive suffix set `SUPPORTED_EXTENSIONS`:
     { "role": "system", "content": "..." },
     { "role": "user", "content": "..." }
   ],
-  "temperature": 0.2
+  "temperature": 0.2,
+  "reasoning_effort": "low"
 }
 
 ```

@@ -8,6 +8,7 @@ Provider realities verified live on 2026-12-01:
   a self-identifying User-Agent (https://opencode.ai/docs/console/go).
 """
 
+import json
 import threading
 
 import httpx
@@ -78,7 +79,7 @@ class TestSuccess:
         assert request.headers["Authorization"] == "Bearer sk-test-abc"
         assert request.headers["Content-Type"] == "application/json"
         assert request.headers["User-Agent"] == "doccondenser/1.0"
-        body = __import__("json").loads(request.content)
+        body = json.loads(request.content)
         assert body == {
             "model": "z-ai/glm-5.3-flash",
             "messages": [
@@ -86,7 +87,38 @@ class TestSuccess:
                 {"role": "user", "content": "usr"},
             ],
             "temperature": 0.2,
+            "reasoning_effort": "low",
         }
+
+
+class TestReasoningEffortPin:
+    """Pin ``reasoning_effort: "low"`` on every request.
+
+    OpenRouter's catalog advertises z-ai/glm-5.3-flash as mandatory-reasoning
+    with ``default_effort: "max"``. Left alone, the model spends the whole
+    131,072-token completion budget on reasoning and returns ``content: null``
+    with ``finish_reason: "length"`` (observed live on an 80 KB transcript).
+    OpenCode Go already defaults to low effort. Both gateways accept the
+    OpenAI-style ``reasoning_effort`` field; verified live on OpenRouter —
+    same request: 300 s with content null at default effort vs ~20 s with a
+    full summary at effort low.
+    """
+
+    @respx.mock
+    def test_openrouter_sends_low_reasoning_effort(self, client):
+        route = respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+            return_value=ok_response()
+        )
+        client.chat_completion(PROVIDER, "z-ai/glm-5.3-flash", "s", "u", 30, threading.Event())
+        body = json.loads(route.calls.last.request.content)
+        assert body["reasoning_effort"] == "low"
+
+    @respx.mock
+    def test_opencode_go_sends_low_reasoning_effort(self, client):
+        route = respx.post(GO_URL).mock(return_value=ok_response())
+        client.chat_completion(GO_PROVIDER, "glm-5.3-flash", "s", "u", 30, threading.Event())
+        body = json.loads(route.calls.last.request.content)
+        assert body["reasoning_effort"] == "low"
 
 
 class TestProviderSpecificHeaders:
